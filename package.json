@@ -1,6 +1,6 @@
 {
   "name": "project-hub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Visual Project Launcher & Dev Hub for local projects",
   "main": "electron/main.cjs",
   "scripts": {
