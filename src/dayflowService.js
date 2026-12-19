@@ -18,6 +18,8 @@ import {
   collection,
   query,
   where,
+  orderBy,
+  limit,
 } from 'firebase/firestore';
 
 const DAYFLOW_FIREBASE_CONFIG = {
@@ -47,6 +49,57 @@ export function getLocalDateKey(date = new Date()) {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + deltaDays);
+  return getLocalDateKey(dt);
+}
+
+function computeStreakDetails(timeLogs = [], referenceDateKey = getLocalDateKey()) {
+  const minutesByDate = {};
+  const activeDates = [];
+  for (const l of timeLogs) {
+    if (!l.date) continue;
+    minutesByDate[l.date] = (minutesByDate[l.date] || 0) + (l.durationSeconds || 0) / 60;
+  }
+  for (const [d, mins] of Object.entries(minutesByDate)) {
+    if (mins >= 15 && d <= referenceDateKey) activeDates.push(d);
+  }
+  if (activeDates.length === 0) {
+    return { streak: 0, freezes: 0, nextFreezeIn: 5 };
+  }
+  activeDates.sort();
+  const minLookback = shiftDateKey(referenceDateKey, -180);
+  let cursor = activeDates[0] < minLookback ? minLookback : activeDates[0];
+
+  let streak = 0;
+  let freezes = 0;
+  let earnCounter = 0;
+
+  while (cursor <= referenceDateKey) {
+    const isActive = (minutesByDate[cursor] || 0) >= 15;
+    if (isActive) {
+      streak += 1;
+      earnCounter += 1;
+      if (earnCounter >= 5) {
+        freezes = Math.min(2, freezes + 1);
+        earnCounter = 0;
+      }
+    } else if (cursor < referenceDateKey) {
+      if (streak > 0 && freezes > 0) {
+        freezes -= 1;
+      } else {
+        streak = 0;
+        earnCounter = 0;
+      }
+    }
+    cursor = shiftDateKey(cursor, 1);
+  }
+
+  return { streak, freezes, nextFreezeIn: 5 - earnCounter };
 }
 
 export function subscribeDayflowAuth(callback) {
@@ -80,12 +133,16 @@ export function subscribeDayflowData(uid, onUpdate) {
 
   const state = {
     activeSession: null,
+    activeBreak: null,
     todayMinutes: 0,
     todayLogsCount: 0,
     todayLogs: [],
     dayBlocks: [],
     goals: [],
+    notes: [],
     streak: 0,
+    freezes: 0,
+    nextFreezeIn: 5,
   };
 
   const emit = () => onUpdate({ ...state });
@@ -95,6 +152,15 @@ export function subscribeDayflowData(uid, onUpdate) {
   unsubs.push(
     onSnapshot(activeRef, (snap) => {
       state.activeSession = snap.exists() ? snap.data() : null;
+      emit();
+    })
+  );
+
+  const breakRef = doc(db, 'users', uid, 'meta', 'activeBreak');
+  unsubs.push(
+    onSnapshot(breakRef, (snap) => {
+      const data = snap.exists() ? snap.data() : null;
+      state.activeBreak = data && data.endTime > Date.now() ? data : null;
       emit();
     })
   );
@@ -110,20 +176,24 @@ export function subscribeDayflowData(uid, onUpdate) {
     })
   );
 
-  const logsQuery = query(collection(db, 'users', uid, 'timeLogs'), where('date', '==', todayKey));
+  const recentLogsQuery = query(
+    collection(db, 'users', uid, 'timeLogs'),
+    orderBy('startTime', 'desc'),
+    limit(200)
+  );
   unsubs.push(
-    onSnapshot(logsQuery, (snap) => {
+    onSnapshot(recentLogsQuery, (snap) => {
+      const allLogs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const todayLogs = allLogs.filter((l) => l.date === todayKey);
       let totalSec = 0;
-      const logs = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        totalSec += Number(data?.durationSeconds) || 0;
-        logs.push({ id: d.id, ...data });
-      });
-      logs.sort((a, b) => (b.startTime || 0) - (a.startTime || 0));
+      for (const l of todayLogs) totalSec += Number(l.durationSeconds) || 0;
+      const sd = computeStreakDetails(allLogs, todayKey);
       state.todayMinutes = Math.round(totalSec / 60);
-      state.todayLogsCount = logs.length;
-      state.todayLogs = logs;
+      state.todayLogsCount = todayLogs.length;
+      state.todayLogs = todayLogs;
+      state.streak = sd.streak;
+      state.freezes = sd.freezes;
+      state.nextFreezeIn = sd.nextFreezeIn;
       emit();
     })
   );
@@ -138,13 +208,11 @@ export function subscribeDayflowData(uid, onUpdate) {
     })
   );
 
-  const profileRef = doc(db, 'profiles', uid);
+  const notesQuery = query(collection(db, 'users', uid, 'notes'), orderBy('updatedAt', 'desc'), limit(25));
   unsubs.push(
-    onSnapshot(profileRef, (snap) => {
-      if (snap.exists()) {
-        state.streak = Number(snap.data()?.streak) || 0;
-        emit();
-      }
+    onSnapshot(notesQuery, (snap) => {
+      state.notes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      emit();
     })
   );
 
@@ -154,6 +222,8 @@ export function subscribeDayflowData(uid, onUpdate) {
 export async function startDayflowFocus(uid, projectName, category = 'projetos', blockId = '') {
   const { db } = ensureFirebase();
   if (!uid) throw new Error('Faça login no Dayflow primeiro.');
+
+  await clearDayflowBreak(uid).catch(() => {});
 
   const activeRef = doc(db, 'users', uid, 'meta', 'activeSession');
   const existing = await getDoc(activeRef);
@@ -208,6 +278,51 @@ export async function stopDayflowFocus(uid, sessionOverride = null) {
 
   await deleteDoc(activeRef);
   return { durationSeconds, title: session.title };
+}
+
+export async function startDayflowBreak(uid, minutes = 10) {
+  const { db } = ensureFirebase();
+  if (!uid) return null;
+  const mins = Math.max(1, Number(minutes) || 10);
+  const brk = {
+    id: `brk_${Date.now()}`,
+    minutes: mins,
+    startTime: Date.now(),
+    endTime: Date.now() + mins * 60 * 1000,
+    nextBlockId: '',
+    nextBlockTitle: '',
+  };
+  await setDoc(doc(db, 'users', uid, 'meta', 'activeBreak'), brk);
+  return brk;
+}
+
+export async function clearDayflowBreak(uid) {
+  const { db } = ensureFirebase();
+  if (!uid) return;
+  await deleteDoc(doc(db, 'users', uid, 'meta', 'activeBreak'));
+}
+
+export async function addDayflowNote(uid, title, body) {
+  const { db } = ensureFirebase();
+  if (!uid || (!title.trim() && !body.trim())) return null;
+  const id = `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const now = Date.now();
+  const note = {
+    id,
+    title: title.trim() || 'Nota rápida',
+    content: body.trim(),
+    body: body.trim(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await setDoc(doc(db, 'users', uid, 'notes', id), note);
+  return note;
+}
+
+export async function deleteDayflowNote(uid, noteId) {
+  const { db } = ensureFirebase();
+  if (!uid || !noteId) return;
+  await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
 }
 
 export async function toggleDayflowBlockDone(uid, blockId) {

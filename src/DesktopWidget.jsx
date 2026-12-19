@@ -8,8 +8,31 @@ import {
   Play,
   Sparkles,
   Square,
+  Timer,
   X,
 } from 'lucide-react';
+import {
+  subscribeDayflowAuth,
+  subscribeDayflowData,
+  stopDayflowFocus,
+  clearDayflowBreak,
+} from './dayflowService.js';
+
+function formatElapsedShort(startTime) {
+  if (!startTime) return '00:00';
+  const sec = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function formatRemainingShort(endTime) {
+  if (!endTime) return '00:00';
+  const sec = Math.max(0, Math.floor((endTime - Date.now()) / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
 
 function isImageIcon(icon) {
   return typeof icon === 'string' && (icon.startsWith('hub://') || icon.startsWith('http://') || icon.startsWith('https://'));
@@ -17,7 +40,7 @@ function isImageIcon(icon) {
 
 function getDefaultStartCommand(project) {
   if (project.runCommand) return project.runCommand;
-  const scripts = project.npmScripts || [];
+  const scripts = (project.npmScripts || []).map((s) => (typeof s === 'string' ? s : s.name));
   if (scripts.includes('dev')) return 'npm run dev';
   if (scripts.includes('start')) return 'npm start';
   return '';
@@ -27,6 +50,9 @@ export default function DesktopWidget() {
   const [projects, setProjects] = useState([]);
   const [runningMap, setRunningMap] = useState({});
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
+  const [dfUser, setDfUser] = useState(null);
+  const [dfData, setDfData] = useState({ activeSession: null, activeBreak: null, todayMinutes: 0, streak: 0, freezes: 0 });
+  const [tick, setTick] = useState(0);
 
   const loadData = async () => {
     const [scanRes, procs, wState] = await Promise.all([
@@ -45,6 +71,7 @@ export default function DesktopWidget() {
     loadData();
 
     const unsubChanged = window.projectHub.onProjectsChanged(() => loadData());
+    const unsubDfAuth = subscribeDayflowAuth((u) => setDfUser(u || null));
     const unsubStatus = window.projectHub.onRunnerStatus(({ projectId, running, command, detectedUrl }) => {
       setRunningMap((prev) => {
         const next = { ...prev };
@@ -56,9 +83,21 @@ export default function DesktopWidget() {
 
     return () => {
       unsubChanged();
+      unsubDfAuth();
       unsubStatus();
     };
   }, []);
+
+  useEffect(() => {
+    if (!dfUser?.uid) return () => {};
+    return subscribeDayflowData(dfUser.uid, (d) => setDfData(d));
+  }, [dfUser?.uid]);
+
+  useEffect(() => {
+    if (!dfData.activeSession && !dfData.activeBreak) return () => {};
+    const t = setInterval(() => setTick((v) => v + 1), 1000);
+    return () => clearInterval(t);
+  }, [dfData.activeSession?.startTime, dfData.activeBreak?.endTime]);
 
   const pinned = projects.filter((p) => p.pinned);
   const quickProjects = (pinned.length > 0 ? pinned : projects).slice(0, 4);
@@ -120,7 +159,66 @@ export default function DesktopWidget() {
         </div>
       </header>
 
-      <div className="widget-body">
+      <div className="widget-body" data-tick={tick}>
+        {dfUser && (
+          <div className="widget-section">
+            <div className="widget-section-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>Dayflow • {dfData.todayMinutes} min hoje</span>
+              <span>
+                🔥 {dfData.streak}d {dfData.freezes > 0 ? `❄️${dfData.freezes}` : ''}
+              </span>
+            </div>
+            {dfData.activeSession && (
+              <div
+                className="widget-row"
+                style={{ background: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <span className="running-dot" />
+                  <span className="widget-row-name">{dfData.activeSession.title}</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span style={{ fontFamily: 'Consolas, monospace', fontSize: 11.5, color: '#34d399', fontWeight: 700 }}>
+                    {formatElapsedShort(dfData.activeSession.startTime)}
+                  </span>
+                  <button
+                    className="icon-btn"
+                    style={{ width: 22, height: 22, color: '#fda4af' }}
+                    title="Encerrar e salvar no Dayflow"
+                    onClick={() => stopDayflowFocus(dfUser.uid)}
+                  >
+                    <Square size={11} />
+                  </button>
+                </div>
+              </div>
+            )}
+            {dfData.activeBreak && dfData.activeBreak.endTime > Date.now() && (
+              <div
+                className="widget-row"
+                style={{ background: 'rgba(59, 130, 246, 0.14)', borderColor: 'rgba(59, 130, 246, 0.35)' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Timer size={12} style={{ color: '#60a5fa' }} />
+                  <span className="widget-row-name">Pausa ativa</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <span style={{ fontFamily: 'Consolas, monospace', fontSize: 11.5, color: '#60a5fa', fontWeight: 700 }}>
+                    {formatRemainingShort(dfData.activeBreak.endTime)}
+                  </span>
+                  <button
+                    className="icon-btn"
+                    style={{ width: 22, height: 22 }}
+                    title="Encerrar pausa"
+                    onClick={() => clearDayflowBreak(dfUser.uid)}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {activeServers.length > 0 && (
           <div className="widget-section">
             <div className="widget-section-title">Servidores Ativos ({activeServers.length})</div>

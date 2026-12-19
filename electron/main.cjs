@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, protocol, net, Tray, Menu, globalShortcut, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, protocol, net, Tray, Menu, globalShortcut, nativeImage, Notification } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
@@ -101,6 +102,16 @@ function createTrayIcon() {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#ec4899"/></linearGradient></defs><rect width="30" height="30" x="1" y="1" rx="8" fill="url(#g)"/><path d="M9 12h14v2.5H9zm0 5h10v2.5H9z" fill="#fff"/></svg>`;
   const img = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
   return img.resize({ width: 16, height: 16 });
+}
+
+function sendNativeNotification(title, body) {
+  try {
+    if (!Notification.isSupported()) return;
+    const icon = getAppIconPath(false);
+    new Notification({ title, body, icon: icon || undefined }).show();
+  } catch {
+    // ignore
+  }
 }
 
 function broadcastToWindows(channel, payload) {
@@ -427,50 +438,86 @@ function createWidgetWindow() {
   return w;
 }
 
+function refreshTrayMenu(projects = []) {
+  if (!appTray) return;
+  const favorites = projects.filter((p) => !p.archived && p.pinned).slice(0, 5);
+  const favItems =
+    favorites.length > 0
+      ? [
+          { type: 'separator' },
+          { label: 'Projetos Favoritos', enabled: false },
+          ...favorites.map((p) => ({
+            label: p.displayName,
+            submenu: [
+              {
+                label: 'Abrir no Antigravity IDE',
+                click: () => {
+                  const exe = findAntigravityExe();
+                  if (exe) spawnDetached(exe, [p.path], { windowsHide: false });
+                  else spawnDetached('agy', [p.path], { shell: true, windowsHide: true });
+                },
+              },
+              {
+                label: 'Abrir no VS Code',
+                click: () => spawnDetached('code', [p.path], { shell: true, windowsHide: true }),
+              },
+              {
+                label: 'Abrir no Explorer',
+                click: () => shell.openPath(p.path),
+              },
+            ],
+          })),
+        ]
+      : [];
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Abrir Project Hub',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+        mainWindow.show();
+        mainWindow.focus();
+      },
+    },
+    {
+      label: 'Busca Rápida (Alt+Space)',
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('ui:openPalette');
+      },
+    },
+    {
+      label: 'Mostrar / Ocultar Widget de Desktop',
+      click: () => {
+        if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
+          widgetWindow.hide();
+        } else {
+          createWidgetWindow();
+        }
+      },
+    },
+    ...favItems,
+    { type: 'separator' },
+    {
+      label: 'Sair do Project Hub',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  appTray.setContextMenu(menu);
+}
+
 function setupTray() {
   if (appTray) return;
   try {
     appTray = new Tray(createTrayIcon());
     appTray.setToolTip('Project Hub');
-    const buildMenu = () =>
-      Menu.buildFromTemplate([
-        {
-          label: 'Abrir Project Hub',
-          click: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) createWindow();
-            mainWindow.show();
-            mainWindow.focus();
-          },
-        },
-        {
-          label: 'Busca Rápida (Alt+Space)',
-          click: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) createWindow();
-            mainWindow.show();
-            mainWindow.focus();
-            mainWindow.webContents.send('ui:openPalette');
-          },
-        },
-        {
-          label: 'Mostrar / Ocultar Widget de Desktop',
-          click: () => {
-            if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
-              widgetWindow.hide();
-            } else {
-              createWidgetWindow();
-            }
-          },
-        },
-        { type: 'separator' },
-        {
-          label: 'Sair do Project Hub',
-          click: () => {
-            isQuitting = true;
-            app.quit();
-          },
-        },
-      ]);
-    appTray.setContextMenu(buildMenu());
+    refreshTrayMenu([]);
     appTray.on('click', () => {
       if (!mainWindow || mainWindow.isDestroyed()) createWindow();
       if (mainWindow.isVisible()) {
@@ -481,6 +528,32 @@ function setupTray() {
     });
   } catch {
     // Tray optional fallback
+  }
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = false;
+  autoUpdater.on('download-progress', (prog) => {
+    broadcastToWindows('updater:status', { state: 'downloading', percent: Math.round(prog.percent || 0) });
+  });
+  autoUpdater.on('update-downloaded', (info) => {
+    broadcastToWindows('updater:status', { state: 'downloaded', version: info.version });
+  });
+  autoUpdater.on('error', (err) => {
+    broadcastToWindows('updater:status', { state: 'error', message: err?.message || 'Erro ao atualizar' });
+  });
+}
+
+function copyTemplateDir(src, dest) {
+  const skip = new Set(['node_modules', '.git', 'dist', '.venv', 'venv', '__pycache__', 'release', '.projecthub']);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (skip.has(entry.name)) continue;
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyTemplateDir(s, d);
+    else if (entry.isFile()) fs.copyFileSync(s, d);
   }
 }
 
@@ -591,6 +664,7 @@ app.whenReady().then(() => {
       fontPreset: saved.fontPreset || 'system',
       viewMode: saved.viewMode || 'grid',
       gridSize: saved.gridSize || 'medium',
+      fullWidth: Boolean(saved.fullWidth),
       sortBy: saved.sortBy || 'recent',
       customOrder: Array.isArray(saved.customOrder) ? saved.customOrder : [],
       showSummary: saved.showSummary !== false,
@@ -602,6 +676,7 @@ app.whenReady().then(() => {
       globalShortcutEnabled: saved.globalShortcutEnabled !== false,
       widgetAlwaysOnTop: Boolean(saved.widgetAlwaysOnTop),
       autoLaunch: Boolean(saved.autoLaunch),
+      dayflowAutoFocus: Boolean(saved.dayflowAutoFocus),
       snippets: Array.isArray(saved.snippets) ? saved.snippets : null,
       githubToken: saved.githubToken || '',
       githubUser: saved.githubUser || '',
@@ -723,6 +798,7 @@ app.whenReady().then(() => {
     const rootDir = settings.rootDir || '';
     const metaMap = readJsonStore('projects-meta.json', {});
     const projects = await scanProjects(rootDir, metaMap);
+    refreshTrayMenu(projects);
     return { rootDir, projects };
   });
 
@@ -889,6 +965,300 @@ app.whenReady().then(() => {
     } catch (err) {
       return { ok: false, currentVersion, error: err.message };
     }
+  });
+
+  ipcMain.handle('app:downloadUpdate', async () => {
+    if (!app.isPackaged) {
+      return { ok: false, error: 'Download automático funciona na versão instalada (.exe).' };
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('app:installUpdate', () => {
+    isQuitting = true;
+    autoUpdater.quitAndInstall();
+    return { ok: true };
+  });
+
+  // Cloud Workspace Sync (via private GitHub repo 'projecthub-sync')
+  ipcMain.handle('workspace:syncPush', async () => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    const owner = (settings.githubUser || '').trim();
+    const rootDir = settings.rootDir || '';
+    if (!token || !owner) return { ok: false, error: 'Conecte sua conta do GitHub em Configurações primeiro.' };
+    if (!rootDir) return { ok: false, error: 'Nenhum workspace ativo.' };
+
+    const metaMap = readJsonStore('projects-meta.json', {});
+    const projects = await scanProjects(rootDir, metaMap);
+    const gitItems = [];
+    const nonGitFolders = [];
+
+    for (const p of projects) {
+      if (p.archived) continue;
+      if (p.git?.isGit && p.git.remoteUrl) {
+        gitItems.push({
+          folderName: p.folderName,
+          remoteUrl: p.git.remoteUrl.endsWith('.git') ? p.git.remoteUrl : `${p.git.remoteUrl}.git`,
+          branch: p.git.branch || 'main',
+          meta: {
+            displayName: p.displayName,
+            description: p.description,
+            color: p.color,
+            icon: p.icon?.startsWith('hub://') ? '📁' : p.icon,
+            tags: p.tags,
+            pinned: p.pinned,
+            status: p.status,
+            runCommand: p.runCommand,
+            stackCommands: p.stackCommands || [],
+            tasks: p.tasks || [],
+            links: p.links || [],
+            notes: p.notes || '',
+          },
+        });
+      } else {
+        nonGitFolders.push(p.folderName);
+      }
+    }
+
+    const payload = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      workspaceName: path.basename(rootDir),
+      gitProjects: gitItems,
+      nonGitFolders,
+    };
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'ProjectHub-Sync',
+    };
+
+    const syncRepo = 'projecthub-sync';
+    try {
+      const repoCheck = await fetch(`https://api.github.com/repos/${owner}/${syncRepo}`, { headers });
+      if (repoCheck.status === 404) {
+        const cr = await fetch('https://api.github.com/user/repos', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            name: syncRepo,
+            description: 'Sincronização automática de Workspaces do Project Hub',
+            private: true,
+            auto_init: true,
+          }),
+        });
+        if (!cr.ok) {
+          const e = await cr.json();
+          return { ok: false, error: e.message || 'Erro ao criar repo projecthub-sync' };
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+
+      const fileApi = `https://api.github.com/repos/${owner}/${syncRepo}/contents/workspace-sync.json`;
+      let existingSha;
+      const fileCheck = await fetch(fileApi, { headers });
+      if (fileCheck.ok) {
+        const fd = await fileCheck.json();
+        existingSha = fd.sha;
+      }
+
+      const contentB64 = Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64');
+      const putRes = await fetch(fileApi, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          message: `sync: ${payload.workspaceName} (${gitItems.length} projetos)`,
+          content: contentB64,
+          ...(existingSha ? { sha: existingSha } : {}),
+        }),
+      });
+      if (!putRes.ok) {
+        const e = await putRes.json();
+        return { ok: false, error: e.message || 'Erro ao enviar workspace-sync.json' };
+      }
+
+      return { ok: true, syncedCount: gitItems.length, nonGitCount: nonGitFolders.length };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('workspace:syncPullPreview', async () => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    const owner = (settings.githubUser || '').trim();
+    const rootDir = settings.rootDir || '';
+    if (!token || !owner) return { ok: false, error: 'Conecte sua conta do GitHub primeiro.' };
+    if (!rootDir) return { ok: false, error: 'Escolha uma pasta de workspace primeiro.' };
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ProjectHub-Sync',
+    };
+    try {
+      const res = await fetch(`https://api.github.com/repos/${owner}/projecthub-sync/contents/workspace-sync.json`, {
+        headers,
+      });
+      if (res.status === 404) {
+        return { ok: false, error: 'Nenhum backup de workspace encontrado na nuvem ainda. Salve primeiro no outro PC!' };
+      }
+      if (!res.ok) return { ok: false, error: `Erro GitHub (HTTP ${res.status})` };
+      const data = await res.json();
+      const manifest = JSON.parse(Buffer.from(data.content, 'base64').toString('utf8'));
+      const missing = [];
+      const existing = [];
+      for (const item of manifest.gitProjects || []) {
+        const target = path.join(rootDir, item.folderName);
+        if (fs.existsSync(target)) existing.push(item);
+        else missing.push(item);
+      }
+      return {
+        ok: true,
+        updatedAt: manifest.updatedAt,
+        workspaceName: manifest.workspaceName,
+        missing,
+        existing,
+        nonGitFolders: manifest.nonGitFolders || [],
+      };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('workspace:syncRestore', async (_event, { missing = [], existing = [], pullExisting = true }) => {
+    const settings = readJsonStore('settings.json', {});
+    const rootDir = settings.rootDir || '';
+    if (!rootDir) return { ok: false, error: 'Workspace não configurado.' };
+
+    const metaMap = readJsonStore('projects-meta.json', {});
+    let cloned = 0;
+    let pulled = 0;
+    let failed = 0;
+
+    for (const item of missing) {
+      const res = await runGitCommand(rootDir, ['clone', item.remoteUrl, item.folderName]);
+      if (res.ok) {
+        cloned += 1;
+        if (item.meta) metaMap[item.folderName] = { ...(metaMap[item.folderName] || {}), ...item.meta };
+      } else {
+        failed += 1;
+      }
+    }
+
+    if (pullExisting) {
+      for (const item of existing) {
+        const target = path.join(rootDir, item.folderName);
+        const res = await runGitCommand(target, ['pull']);
+        if (res.ok) pulled += 1;
+        if (item.meta) metaMap[item.folderName] = { ...(metaMap[item.folderName] || {}), ...item.meta };
+      }
+    }
+
+    writeJsonStore('projects-meta.json', metaMap);
+    return { ok: true, cloned, pulled, failed };
+  });
+
+  // Port Killer (Windows netstat + tasklist)
+  ipcMain.handle('system:listPorts', async () => {
+    try {
+      const [netRes, taskRes] = await Promise.all([
+        execFileAsync('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 5000 }),
+        execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 5000 }),
+      ]);
+      const pidNames = {};
+      for (const line of taskRes.stdout.split(/\r?\n/)) {
+        const m = line.match(/^"([^"]+)","(\d+)"/);
+        if (m) pidNames[m[2]] = m[1];
+      }
+
+      const seen = new Set();
+      const ports = [];
+      for (const line of netRes.stdout.split(/\r?\n/)) {
+        if (!line.includes('LISTENING')) continue;
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 5) continue;
+        const localAddr = parts[1];
+        const pid = parts[4];
+        const portMatch = localAddr.match(/:(\d+)$/);
+        if (!portMatch) continue;
+        const port = parseInt(portMatch[1], 10);
+        if (port < 1024 || port === 41731) continue;
+        const key = `${port}-${pid}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ports.push({
+          port,
+          pid,
+          processName: pidNames[pid] || 'Desconhecido',
+        });
+      }
+
+      const devPorts = new Set([3000, 3001, 4000, 4200, 5000, 5173, 5174, 5500, 8000, 8080, 8081, 8888, 9000]);
+      ports.sort((a, b) => {
+        const da = devPorts.has(a.port) ? 0 : 1;
+        const db = devPorts.has(b.port) ? 0 : 1;
+        if (da !== db) return da - db;
+        return a.port - b.port;
+      });
+      return { ok: true, ports: ports.slice(0, 40) };
+    } catch (err) {
+      return { ok: false, ports: [], error: err.message };
+    }
+  });
+
+  ipcMain.handle('system:killPid', async (_event, pid) => {
+    try {
+      await execFileAsync('taskkill', ['/PID', String(pid), '/F', '/T'], { windowsHide: true });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('system:notify', (_event, title, body) => {
+    sendNativeNotification(title, body);
+    return { ok: true };
+  });
+
+  // Custom Project Templates
+  ipcMain.handle('templates:list', () => {
+    const dir = path.join(app.getPath('userData'), 'templates');
+    if (!fs.existsSync(dir)) return [];
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  });
+
+  ipcMain.handle('templates:saveFromProject', (_event, projectPath, templateName) => {
+    const clean = (templateName || '').trim().replace(/[<>:"/\\|?*]/g, '-');
+    if (!clean || !projectPath || !fs.existsSync(projectPath)) {
+      return { ok: false, error: 'Nome ou projeto inválido.' };
+    }
+    try {
+      const dest = path.join(app.getPath('userData'), 'templates', clean);
+      if (fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
+      copyTemplateDir(projectPath, dest);
+      return { ok: true, name: clean };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('templates:delete', (_event, templateName) => {
+    const dest = path.join(app.getPath('userData'), 'templates', templateName);
+    if (fs.existsSync(dest)) fs.rmSync(dest, { recursive: true, force: true });
+    return { ok: true };
   });
 
   ipcMain.handle('app:createDesktopShortcut', async () => {
@@ -1250,7 +1620,13 @@ app.whenReady().then(() => {
       );
     }
 
-    if (template === 'web') {
+    if (template && template.startsWith('custom:')) {
+      const tplName = template.slice('custom:'.length);
+      const tplDir = path.join(app.getPath('userData'), 'templates', tplName);
+      if (fs.existsSync(tplDir)) {
+        copyTemplateDir(tplDir, targetDir);
+      }
+    } else if (template === 'web') {
       fs.writeFileSync(
         path.join(targetDir, 'index.html'),
         `<!DOCTYPE html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${cleanName}</title>\n  <link rel="stylesheet" href="style.css" />\n</head>\n<body>\n  <h1>${cleanName}</h1>\n  <script src="script.js"></script>\n</body>\n</html>\n`,
@@ -1427,6 +1803,9 @@ app.whenReady().then(() => {
       pushLog(`\n[Processo encerrado com código ${code ?? 0}]\n`);
       runningProcesses.delete(projectId);
       broadcastToWindows('runner:status', { projectId, running: false });
+      if (code && code !== 0) {
+        sendNativeNotification('Servidor encerrado com erro', `${projectId.split('::')[0]} parou (código ${code}).`);
+      }
     });
 
     broadcastToWindows('runner:status', { projectId, running: true, command });
@@ -1622,6 +2001,7 @@ app.whenReady().then(() => {
 
   createWindow();
   setupTray();
+  setupAutoUpdater();
   registerGlobalShortcuts();
 
   app.on('activate', () => {

@@ -79,8 +79,7 @@ textarea {
   background-attachment: fixed;
   border-radius: 10px;
   border: 1px solid var(--border);
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: hidden;
 }
 
 .app-shell.theme-midnight {
@@ -243,10 +242,18 @@ textarea {
   background: rgba(241, 245, 249, 0.45);
 }
 
-.app-shell > .titlebar,
+.app-shell > .titlebar {
+  position: relative;
+  flex-shrink: 0;
+  z-index: 40;
+}
+
 .app-shell > .main-content {
   position: relative;
   z-index: 1;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* Custom Titlebar */
@@ -366,9 +373,17 @@ textarea {
 /* Main Content */
 .main-content {
   padding: 24px 28px 40px;
-  max-width: 1440px;
+  width: 100%;
+}
+
+.main-inner {
+  max-width: 1380px;
   width: 100%;
   margin: 0 auto;
+}
+
+.main-inner.full-width {
+  max-width: none;
 }
 
 /* Header & Controls */

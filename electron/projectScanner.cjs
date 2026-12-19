@@ -110,7 +110,9 @@ function detectStackAndScripts(projectPath, entries) {
       if (deps.vite) detected.push('Vite');
       if (deps.tailwindcss) detected.push('Tailwind');
       if (pkg.scripts && typeof pkg.scripts === 'object') {
-        npmScripts = Object.keys(pkg.scripts).slice(0, 8);
+        npmScripts = Object.entries(pkg.scripts)
+          .slice(0, 10)
+          .map(([name, command]) => ({ name, command: String(command || '') }));
       }
     } catch {
       // Ignore malformed package.json
@@ -223,6 +225,8 @@ async function scanProjects(rootDir, metaMap = {}) {
       ]);
 
       const hasReadme = entries.some((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
+      const entryNamesLower = new Set(entries.map((e) => e.name.toLowerCase()));
+      const needsNpmInstall = entryNamesLower.has('package.json') && !entryNamesLower.has('node_modules');
       const centralMeta = metaMap[folder.name] || {};
       const localMeta = readLocalProjectMeta(fullPath);
       const storageMode = centralMeta.storageMode || (localMeta ? 'local' : 'central');
@@ -257,6 +261,7 @@ async function scanProjects(rootDir, metaMap = {}) {
         notes: savedMeta.notes || '',
         mtimeMs,
         fileCount: entries.length,
+        needsNpmInstall,
         git,
         hasReadme,
       };

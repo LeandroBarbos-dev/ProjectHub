@@ -12,6 +12,25 @@ contextBridge.exposeInMainWorld('projectHub', {
   createDesktopShortcut: () => ipcRenderer.invoke('app:createDesktopShortcut'),
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
   checkForUpdates: () => ipcRenderer.invoke('app:checkUpdates'),
+  downloadAppUpdate: () => ipcRenderer.invoke('app:downloadUpdate'),
+  installAppUpdate: () => ipcRenderer.invoke('app:installUpdate'),
+  onUpdaterStatus: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('updater:status', handler);
+    return () => ipcRenderer.removeListener('updater:status', handler);
+  },
+
+  syncWorkspacePush: () => ipcRenderer.invoke('workspace:syncPush'),
+  syncWorkspacePreview: () => ipcRenderer.invoke('workspace:syncPullPreview'),
+  syncWorkspaceRestore: (payload) => ipcRenderer.invoke('workspace:syncRestore', payload),
+
+  listActivePorts: () => ipcRenderer.invoke('system:listPorts'),
+  killPortPid: (pid) => ipcRenderer.invoke('system:killPid', pid),
+  showNotification: (title, body) => ipcRenderer.invoke('system:notify', title, body),
+
+  listCustomTemplates: () => ipcRenderer.invoke('templates:list'),
+  saveProjectAsTemplate: (projectPath, templateName) => ipcRenderer.invoke('templates:saveFromProject', projectPath, templateName),
+  deleteCustomTemplate: (templateName) => ipcRenderer.invoke('templates:delete', templateName),
   pickBannerImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickBanner', projectId, storageMode),
   pickIconImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickIcon', projectId, storageMode),
   onProjectsChanged: (cb) => {

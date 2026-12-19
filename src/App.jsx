@@ -10,6 +10,10 @@ import {
   subscribeDayflowData,
   startDayflowFocus,
   stopDayflowFocus,
+  startDayflowBreak,
+  clearDayflowBreak,
+  addDayflowNote,
+  deleteDayflowNote,
   toggleDayflowBlockDone,
   addQuickDayflowBlock,
   sendTaskToDayflowToday,
@@ -25,6 +29,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Code2,
   Copy,
   Database,
@@ -41,6 +46,7 @@ import {
   GitCommitHorizontal,
   HardDrive,
   Image as ImageIcon,
+  Info,
   KeyRound,
   Layers,
   LayoutGrid,
@@ -52,6 +58,7 @@ import {
   Pencil,
   PictureInPicture2,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -225,15 +232,39 @@ function formatElapsedTimer(startTime) {
   return `${h}:${m}:${s}`;
 }
 
+function formatRemainingTimer(endTime) {
+  if (!endTime) return '00:00';
+  const totalSec = Math.max(0, Math.floor((endTime - Date.now()) / 1000));
+  const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+  const s = String(totalSec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
 function extractPortLabel(url) {
   if (!url) return '';
   const m = url.match(/:(\d+)/);
   return m ? `:${m[1]}` : 'Localhost';
 }
 
+function describeNpmScript(name, command = '') {
+  const n = (name || '').toLowerCase();
+  const c = (command || '').toLowerCase();
+  if (n === 'dev' || n.startsWith('dev:')) return 'Inicia o ambiente de desenvolvimento (hot-reload / modo dev).';
+  if (n === 'start') return 'Compila (se necessário) e inicia a aplicação principal.';
+  if (n === 'build') return 'Gera os arquivos otimizados de produção (dist/build).';
+  if (n === 'dist' || c.includes('electron-builder')) return 'Empacota o projeto e gera o instalador/executável (.exe).';
+  if (n === 'preview') return 'Abre uma prévia local do build de produção gerado.';
+  if (n.includes('test')) return 'Executa a suíte de testes automatizados do projeto.';
+  if (n.includes('lint')) return 'Analisa o código em busca de erros de sintaxe e padronização.';
+  if (n.includes('format') || c.includes('prettier')) return 'Formata automaticamente o código-fonte do projeto.';
+  if (c.includes('firebase deploy')) return 'Publica o projeto no Firebase (Hosting/Functions/Rules).';
+  if (c.includes('docker')) return 'Executa operação de containers via Docker.';
+  return 'Script personalizado definido no package.json deste projeto.';
+}
+
 function getDefaultStartCommand(project) {
   if (project.runCommand) return project.runCommand;
-  const scripts = project.npmScripts || [];
+  const scripts = (project.npmScripts || []).map((s) => (typeof s === 'string' ? s : s.name));
   if (scripts.includes('dev')) return 'npm run dev';
   if (scripts.includes('start')) return 'npm start';
   if (scripts.includes('preview')) return 'npm run preview';
@@ -276,6 +307,7 @@ export default function App() {
     fontPreset: 'system',
     viewMode: 'grid',
     gridSize: 'medium',
+    fullWidth: false,
     sortBy: 'recent',
     customOrder: [],
     showSummary: true,
@@ -287,6 +319,7 @@ export default function App() {
     globalShortcutEnabled: true,
     widgetAlwaysOnTop: false,
     autoLaunch: false,
+    dayflowAutoFocus: false,
     snippets: null,
     githubToken: '',
     githubUser: '',
@@ -324,6 +357,7 @@ export default function App() {
   // Stack Commands state
   const [newStackLabel, setNewStackLabel] = useState('');
   const [newStackCmd, setNewStackCmd] = useState('');
+  const [inspectedScript, setInspectedScript] = useState(null);
 
   // Runner state
   const [runningMap, setRunningMap] = useState({});
@@ -354,24 +388,41 @@ export default function App() {
   const [dayflowUser, setDayflowUser] = useState(null);
   const [dayflowData, setDayflowData] = useState({
     activeSession: null,
+    activeBreak: null,
     todayMinutes: 0,
     todayLogsCount: 0,
     todayLogs: [],
     dayBlocks: [],
     goals: [],
+    notes: [],
     streak: 0,
+    freezes: 0,
+    nextFreezeIn: 5,
   });
   const [dayflowTick, setDayflowTick] = useState(0);
   const [dayflowCategory, setDayflowCategory] = useState('projetos');
   const [dayflowLoggingIn, setDayflowLoggingIn] = useState(false);
   const [showDayflowModal, setShowDayflowModal] = useState(false);
-  const [dayflowTab, setDayflowTab] = useState('today'); // today | logs | goals
+  const [dayflowTab, setDayflowTab] = useState('today'); // today | logs | notes | goals
   const [newDayflowBlockTitle, setNewDayflowBlockTitle] = useState('');
+  const [newNoteTitle, setNewNoteTitle] = useState('');
+  const [newNoteBody, setNewNoteBody] = useState('');
 
   // App Version & GitHub Releases Update state
   const [appVersion, setAppVersion] = useState('1.0.0');
+  const [isPackagedApp, setIsPackagedApp] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
+  const [updaterProgress, setUpdaterProgress] = useState(null); // { state, percent }
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // Port Killer, Cloud Sync & Custom Templates state
+  const [showPortsModal, setShowPortsModal] = useState(false);
+  const [activePorts, setActivePorts] = useState([]);
+  const [portsLoading, setPortsLoading] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [syncPreview, setSyncPreview] = useState(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [customTemplates, setCustomTemplates] = useState([]);
   const [newTaskText, setNewTaskText] = useState('');
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
@@ -444,9 +495,15 @@ export default function App() {
     });
     window.projectHub.getAppVersion().then((v) => {
       if (v?.version) setAppVersion(v.version);
+      if (typeof v?.isPackaged === 'boolean') setIsPackagedApp(v.isPackaged);
     });
+    window.projectHub.listCustomTemplates().then((list) => setCustomTemplates(list || []));
     window.projectHub.checkForUpdates().then((res) => {
       if (res?.ok && res.hasUpdate) setUpdateInfo(res);
+    });
+    const unsubUpdater = window.projectHub.onUpdaterStatus((st) => {
+      setUpdaterProgress(st);
+      if (st.state === 'downloaded') showToast(`Versão v${st.version} baixada! Clique em Reiniciar & Instalar.`);
     });
     window.projectHub.getRunningProcesses().then((procs) => {
       setRunningMap(procs);
@@ -503,6 +560,8 @@ export default function App() {
         setShowSnippetsModal(false);
         setShowActivityModal(false);
         setShowDayflowModal(false);
+        setShowPortsModal(false);
+        setShowSyncModal(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -513,6 +572,7 @@ export default function App() {
       unsubChanged();
       unsubPalette();
       unsubDayflowAuth();
+      unsubUpdater();
     };
   }, []);
 
@@ -520,12 +580,16 @@ export default function App() {
     if (!dayflowUser?.uid) {
       setDayflowData({
         activeSession: null,
+        activeBreak: null,
         todayMinutes: 0,
         todayLogsCount: 0,
         todayLogs: [],
         dayBlocks: [],
         goals: [],
+        notes: [],
         streak: 0,
+        freezes: 0,
+        nextFreezeIn: 5,
       });
       return () => {};
     }
@@ -533,10 +597,22 @@ export default function App() {
   }, [dayflowUser?.uid]);
 
   useEffect(() => {
-    if (!dayflowData.activeSession?.startTime) return () => {};
-    const timer = setInterval(() => setDayflowTick((t) => t + 1), 1000);
+    if (!dayflowData.activeSession?.startTime && !dayflowData.activeBreak?.endTime) return () => {};
+    let breakNotified = false;
+    const timer = setInterval(() => {
+      setDayflowTick((t) => t + 1);
+      if (
+        dayflowData.activeBreak?.endTime &&
+        !breakNotified &&
+        Date.now() >= dayflowData.activeBreak.endTime
+      ) {
+        breakNotified = true;
+        window.projectHub.showNotification('Pausa concluída! ⏱️', 'Hora de voltar ao foco no Project Hub.');
+        if (dayflowUser?.uid) clearDayflowBreak(dayflowUser.uid).catch(() => {});
+      }
+    }, 1000);
     return () => clearInterval(timer);
-  }, [dayflowData.activeSession?.startTime]);
+  }, [dayflowData.activeSession?.startTime, dayflowData.activeBreak?.endTime, dayflowUser?.uid]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -584,6 +660,9 @@ export default function App() {
       lastOpenedAt: Date.now(),
     });
     await updateSettings({ lastOpenedProjectId: project.id });
+    if (appSettings.dayflowAutoFocus && dayflowUser?.uid && !dayflowData.activeSession) {
+      startDayflowFocus(dayflowUser.uid, project.displayName, dayflowCategory).catch(() => {});
+    }
   };
 
   const handleDropReorder = async (targetId) => {
@@ -677,6 +756,7 @@ export default function App() {
     setNotesDraft(project.notes || '');
     setCommitMsg('');
     setEditingReadme(false);
+    setInspectedScript(null);
 
     if (project.hasReadme) {
       setReadmeLoading(true);
@@ -960,6 +1040,59 @@ export default function App() {
     }
   }, [showNewModal, newModalMode, appSettings.githubToken]);
 
+  const openPortsModal = async () => {
+    setShowPortsModal(true);
+    setPortsLoading(true);
+    const res = await window.projectHub.listActivePorts();
+    setActivePorts(res.ports || []);
+    setPortsLoading(false);
+  };
+
+  const handleSyncPush = async () => {
+    setSyncBusy(true);
+    showToast('Enviando manifesto do workspace para a nuvem (projecthub-sync)...');
+    const res = await window.projectHub.syncWorkspacePush();
+    setSyncBusy(false);
+    if (res.ok) {
+      showToast(`Workspace salvo na nuvem! (${res.syncedCount} projetos Git sincronizados)`);
+    } else {
+      showToast(`Erro no sync: ${res.error}`);
+    }
+  };
+
+  const handleSyncPreview = async () => {
+    setSyncBusy(true);
+    const res = await window.projectHub.syncWorkspacePreview();
+    setSyncBusy(false);
+    if (res.ok) {
+      setSyncPreview(res);
+    } else {
+      showToast(res.error || 'Erro ao buscar backup na nuvem.');
+    }
+  };
+
+  const handleSyncRestore = async () => {
+    if (!syncPreview) return;
+    setSyncBusy(true);
+    showToast('Clonando repositórios e restaurando configurações...');
+    const res = await window.projectHub.syncWorkspaceRestore({
+      missing: syncPreview.missing,
+      existing: syncPreview.existing,
+      pullExisting: true,
+    });
+    setSyncBusy(false);
+    if (res.ok) {
+      await loadAll();
+      setSyncPreview(null);
+      setShowSyncModal(false);
+      const summary = `${res.cloned} clonados, ${res.pulled} atualizados${res.failed ? `, ${res.failed} falharam` : ''}.`;
+      showToast(`Restaurado! ${summary}`);
+      window.projectHub.showNotification('Workspace Sincronizado ☁️', summary);
+    } else {
+      showToast(res.error || 'Erro ao restaurar.');
+    }
+  };
+
   const handlePullAll = async () => {
     showToast('Fazendo Git Pull em todos os repositórios...');
     const res = await window.projectHub.gitPullAll();
@@ -1162,6 +1295,13 @@ export default function App() {
           )}
           <button
             className="titlebar-util-btn"
+            onClick={openPortsModal}
+            title="Portas Ativas (Port Killer — encerrar servidores travados)"
+          >
+            <Plug size={14} />
+          </button>
+          <button
+            className="titlebar-util-btn"
             onClick={() => openActivityModal(activityOnlyMine)}
             title="Atividade Dev (Heatmap de commits)"
           >
@@ -1223,6 +1363,7 @@ export default function App() {
       </header>
 
       <main className="main-content">
+        <div className={`main-inner ${appSettings.fullWidth ? 'full-width' : ''}`}>
         {!rootDir || (appSettings.workspaces || []).length === 0 ? (
           <section className="welcome-screen">
             <div className="welcome-badge">🚀</div>
@@ -1358,6 +1499,17 @@ export default function App() {
           >
             <Plus size={13} /> Workspace
           </button>
+          <button
+            type="button"
+            className="workspace-tab"
+            title="Sincronizar ou restaurar este workspace entre seus PCs via GitHub"
+            onClick={() => {
+              setSyncPreview(null);
+              setShowSyncModal(true);
+            }}
+          >
+            <Cloud size={13} /> Sync PCs
+          </button>
         </div>
 
         <div className="hero-header">
@@ -1407,14 +1559,45 @@ export default function App() {
               </div>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ padding: '6px 12px', fontSize: 12 }}
-                onClick={() => window.projectHub.openUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)}
-              >
-                Baixar Atualização
-              </button>
+              {updaterProgress?.state === 'downloaded' ? (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '6px 12px', fontSize: 12, background: '#10b981' }}
+                  onClick={() => window.projectHub.installAppUpdate()}
+                >
+                  Reiniciar & Instalar v{updateInfo.latestVersion}
+                </button>
+              ) : updaterProgress?.state === 'downloading' ? (
+                <button type="button" className="btn-secondary" disabled style={{ padding: '6px 12px', fontSize: 12 }}>
+                  Baixando... {updaterProgress.percent || 0}%
+                </button>
+              ) : isPackagedApp ? (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                  onClick={async () => {
+                    setUpdaterProgress({ state: 'downloading', percent: 0 });
+                    const res = await window.projectHub.downloadAppUpdate();
+                    if (!res.ok) {
+                      setUpdaterProgress(null);
+                      window.projectHub.openUrl(updateInfo.downloadUrl || updateInfo.releaseUrl);
+                    }
+                  }}
+                >
+                  Atualizar Automaticamente
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                  onClick={() => window.projectHub.openUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)}
+                >
+                  Baixar Atualização
+                </button>
+              )}
               <button type="button" className="icon-btn" onClick={() => setUpdateInfo(null)}>
                 <X size={15} />
               </button>
@@ -1431,8 +1614,21 @@ export default function App() {
                 <div style={{ fontSize: 14, fontWeight: 650 }}>{dayflowData.activeSession.title}</div>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="dayflow-timer">{formatElapsedTimer(dayflowData.activeSession.startTime)}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '6px 10px', fontSize: 12 }}
+                title="Encerra o foco, salva no Dayflow e inicia uma pausa de 10 minutos"
+                onClick={async () => {
+                  const res = await stopDayflowFocus(dayflowUser.uid);
+                  await startDayflowBreak(dayflowUser.uid, 10);
+                  if (res) showToast(`Foco salvo (${Math.max(1, Math.round(res.durationSeconds / 60))} min) • Pausa de 10m iniciada!`);
+                }}
+              >
+                Salvar + Pausa 10m
+              </button>
               <button
                 type="button"
                 className="btn-secondary"
@@ -1444,6 +1640,40 @@ export default function App() {
               >
                 <Square size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
                 Encerrar & Salvar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {dayflowData.activeBreak && dayflowData.activeBreak.endTime > Date.now() && (
+          <div
+            className="dayflow-focus-bar"
+            data-tick={dayflowTick}
+            style={{ background: 'linear-gradient(90deg, rgba(59,130,246,0.16), rgba(99,102,241,0.14))', borderColor: 'rgba(59,130,246,0.45)' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Timer size={16} style={{ color: '#60a5fa' }} />
+              <div>
+                <div style={{ fontSize: 11, color: '#60a5fa', fontWeight: 600 }}>PAUSA ATIVA NO DAYFLOW</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                  Descanso de {dayflowData.activeBreak.minutes} min sincronizado com o celular
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="dayflow-timer" style={{ color: '#60a5fa' }}>
+                {formatRemainingTimer(dayflowData.activeBreak.endTime)}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={async () => {
+                  await clearDayflowBreak(dayflowUser.uid);
+                  showToast('Pausa encerrada!');
+                }}
+              >
+                Encerrar Pausa
               </button>
             </div>
           </div>
@@ -1463,7 +1693,9 @@ export default function App() {
                   <div className="summary-value" style={{ color: '#34d399' }}>
                     {dayflowData.todayMinutes} min
                     {dayflowData.streak > 0 && (
-                      <span style={{ fontSize: 12, color: '#fbbf24', marginLeft: 8 }}>🔥 {dayflowData.streak}d</span>
+                      <span style={{ fontSize: 12, color: '#fbbf24', marginLeft: 8 }}>
+                        🔥 {dayflowData.streak}d {dayflowData.freezes > 0 ? `❄️${dayflowData.freezes}` : ''}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -1852,6 +2084,20 @@ export default function App() {
                     <span className={`status-badge status-${project.status}`}>
                       {STATUS_LABELS[project.status] || 'Ativo'}
                     </span>
+                    {project.needsNpmInstall && (
+                      <button
+                        type="button"
+                        className="git-dirty"
+                        style={{ border: 'none', cursor: 'pointer' }}
+                        title="package.json detectado sem node_modules — clique para rodar npm install"
+                        onClick={() => {
+                          openDetails(project, 'console');
+                          handleToggleServer(project, 'npm install');
+                        }}
+                      >
+                        ⚡ Instalar deps (npm install)
+                      </button>
+                    )}
                     {runningMap[project.id]?.running && (
                       <span
                         className="running-badge"
@@ -2073,6 +2319,7 @@ export default function App() {
         )}
         </>
         )}
+        </div>
       </main>
 
       {/* Modal: Novo Projeto / Clonar do GitHub */}
@@ -2264,11 +2511,22 @@ export default function App() {
                       value={newProj.template}
                       onChange={(e) => setNewProj({ ...newProj, template: e.target.value })}
                     >
-                      {PROJECT_TEMPLATES.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.label}
-                        </option>
-                      ))}
+                      <optgroup label="Templates Padrão">
+                        {PROJECT_TEMPLATES.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {customTemplates.length > 0 && (
+                        <optgroup label="Meus Templates Salvos">
+                          {customTemplates.map((name) => (
+                            <option key={name} value={`custom:${name}`}>
+                              ⭐ {name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
 
@@ -2866,6 +3124,14 @@ export default function App() {
                           ))}
                         </div>
                       </div>
+                      <label className="checkbox-row" style={{ marginTop: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(appSettings.fullWidth)}
+                          onChange={(e) => updateSettings({ fullWidth: e.target.checked })}
+                        />
+                        Usar largura total da janela (encostar nas bordas sem margem lateral)
+                      </label>
                     </div>
                   </>
                 )}
@@ -3116,6 +3382,14 @@ export default function App() {
                         <option value="pessoal">Pessoal</option>
                       </select>
                     </div>
+                    <label className="checkbox-row" style={{ marginTop: 10 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(appSettings.dayflowAutoFocus)}
+                        onChange={(e) => updateSettings({ dayflowAutoFocus: e.target.checked })}
+                      />
+                      Auto-Foco: iniciar sessão no Dayflow automaticamente ao abrir um projeto no Antigravity/VS Code
+                    </label>
                   </div>
                 )}
               </div>
@@ -3148,6 +3422,26 @@ export default function App() {
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  className="pill-btn"
+                  style={{ padding: '5px 10px', fontSize: 12, marginRight: 2 }}
+                  title="Salvar a estrutura deste projeto como um template reutilizável em + Novo Projeto"
+                  onClick={async () => {
+                    const res = await window.projectHub.saveProjectAsTemplate(
+                      detailsProject.path,
+                      detailsProject.folderName
+                    );
+                    if (res.ok) {
+                      const list = await window.projectHub.listCustomTemplates();
+                      setCustomTemplates(list || []);
+                      showToast(`Template "${res.name}" salvo! Já disponível em + Novo Projeto.`);
+                    } else {
+                      showToast(res.error || 'Erro ao salvar template');
+                    }
+                  }}
+                >
+                  <FolderPlus size={13} /> Salvar Template
+                </button>
                 <button
                   className="pill-btn"
                   style={{ padding: '5px 10px', fontSize: 12, marginRight: 4 }}
@@ -3225,21 +3519,60 @@ export default function App() {
               <div>
                 {detailsProject.npmScripts?.length > 0 && (
                   <div className="form-group">
-                    <label>Scripts detectados (package.json)</label>
+                    <label>Scripts detectados (package.json — clique no ⓘ para ver o que faz)</label>
                     <div className="scripts-row">
-                      {detailsProject.npmScripts.map((sc) => (
-                        <button
-                          key={sc}
-                          className="script-pill"
-                          onClick={() => {
-                            setDetailsTab('console');
-                            handleToggleServer(detailsProject, `npm run ${sc}`);
-                          }}
-                        >
-                          <Play size={12} /> npm run {sc}
-                        </button>
-                      ))}
+                      {detailsProject.npmScripts.map((scObj) => {
+                        const scName = typeof scObj === 'string' ? scObj : scObj.name;
+                        const scCmd = typeof scObj === 'string' ? '' : scObj.command;
+                        const desc = describeNpmScript(scName, scCmd);
+                        return (
+                          <div key={scName} className="script-pill" style={{ paddingRight: 4 }}>
+                            <span
+                              title={`Rodar npm run ${scName}${scCmd ? ` (${scCmd})` : ''}`}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                              onClick={() => {
+                                setDetailsTab('console');
+                                handleToggleServer(detailsProject, `npm run ${scName}`);
+                              }}
+                            >
+                              <Play size={12} /> npm run {scName}
+                            </span>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 20, height: 20 }}
+                              title={`${desc}${scCmd ? `\nComando: ${scCmd}` : ''}`}
+                              onClick={() =>
+                                setInspectedScript((prev) =>
+                                  prev?.name === scName ? null : { name: `npm run ${scName}`, command: scCmd, desc }
+                                )
+                              }
+                            >
+                              <Info size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
+                    {inspectedScript && (
+                      <div
+                        className="setting-card"
+                        style={{ marginTop: 8, padding: '10px 12px', gap: 4, borderColor: 'rgba(99,102,241,0.35)' }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <strong style={{ fontSize: 12.5 }}>{inspectedScript.name}</strong>
+                          <button type="button" className="icon-btn" style={{ width: 20, height: 20 }} onClick={() => setInspectedScript(null)}>
+                            <X size={12} />
+                          </button>
+                        </div>
+                        <p className="setting-hint">{inspectedScript.desc}</p>
+                        {inspectedScript.command && (
+                          <div className="snippet-code-inline" style={{ marginTop: 2 }}>
+                            $ {inspectedScript.command}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3664,6 +3997,7 @@ export default function App() {
                         return (
                           <div key={sc.id} className="script-pill" style={{ paddingRight: 4 }}>
                             <span
+                              title={`Comando: ${sc.command}`}
                               onClick={() => {
                                 if (isRun) window.projectHub.stopProcess(procId);
                                 else window.projectHub.startProcess(procId, detailsProject.path, sc.command);
@@ -3673,6 +4007,15 @@ export default function App() {
                               {isRun ? <span className="running-dot" /> : <Play size={11} />}
                               {sc.label}
                             </span>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 18, height: 18 }}
+                              title={`Comando: ${sc.command}`}
+                              onClick={() => showToast(`${sc.label}: ${sc.command}`)}
+                            >
+                              <Info size={11} />
+                            </button>
                             <button
                               type="button"
                               className="icon-btn"
@@ -4222,6 +4565,197 @@ export default function App() {
         </div>
       )}
 
+      {/* Modal: Portas Ativas (Port Killer) */}
+      {showPortsModal && (
+        <div className="modal-backdrop" onClick={() => setShowPortsModal(false)}>
+          <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <Plug size={19} style={{ color: 'var(--accent)' }} />
+                <div>
+                  <h2>Portas Locais Ativas (Port Killer)</h2>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                    Encerre servidores travados em 1 clique (portas de dev aparecem primeiro)
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="btn-secondary" style={{ padding: '5px 10px', fontSize: 12 }} onClick={openPortsModal}>
+                  Atualizar
+                </button>
+                <button className="icon-btn" onClick={() => setShowPortsModal(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="checklist-list" style={{ maxHeight: 380 }}>
+              {portsLoading ? (
+                <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+                  Verificando portas TCP abertas...
+                </div>
+              ) : activePorts.length === 0 ? (
+                <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-dim)', fontSize: 13 }}>
+                  Nenhuma porta local aberta encontrada.
+                </div>
+              ) : (
+                activePorts.map((item) => (
+                  <div key={`${item.port}-${item.pid}`} className="snippet-row">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span className="localhost-pill" onClick={() => window.projectHub.openUrl(`http://localhost:${item.port}`)}>
+                        :{item.port}
+                      </span>
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{item.processName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>PID {item.pid}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '5px 11px', fontSize: 12, color: '#fda4af', borderColor: 'rgba(244,63,94,0.35)' }}
+                      onClick={async () => {
+                        const res = await window.projectHub.killPortPid(item.pid);
+                        if (res.ok) {
+                          showToast(`Processo ${item.processName} (:${item.port}) encerrado!`);
+                          openPortsModal();
+                        } else {
+                          showToast(`Erro ao encerrar: ${res.error}`);
+                        }
+                      }}
+                    >
+                      Encerrar (Kill)
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Sync de Workspace na Nuvem (Multi-PC) */}
+      {showSyncModal && (
+        <div className="modal-backdrop" onClick={() => setShowSyncModal(false)}>
+          <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <Cloud size={19} style={{ color: 'var(--accent)' }} />
+                <div>
+                  <h2>Sync de Workspace na Nuvem (Multi-PC)</h2>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                    Usa um repositório privado automático (<code>projecthub-sync</code>) na sua conta do GitHub
+                  </div>
+                </div>
+              </div>
+              <button className="icon-btn" onClick={() => setShowSyncModal(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            {!appSettings.githubToken ? (
+              <div className="setting-card">
+                <h3>Conecte o GitHub primeiro</h3>
+                <p className="setting-hint">
+                  Para sincronizar seus projetos entre 2 PCs pela nuvem, conecte seu Token do GitHub em Configurações → Git & GitHub.
+                </p>
+                <div style={{ marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => {
+                      setShowSyncModal(false);
+                      setSettingsTab('github');
+                      setShowSettingsModal(true);
+                    }}
+                  >
+                    Ir para Configurações do GitHub
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <div className="setting-card">
+                    <h3>1. Enviar este PC para a Nuvem</h3>
+                    <p className="setting-hint">
+                      Salva a lista de todos os seus projetos com GitHub + identidade visual, tarefas, links e comandos em <code>projecthub-sync</code>.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={syncBusy}
+                      style={{ marginTop: 6 }}
+                      onClick={handleSyncPush}
+                    >
+                      {syncBusy ? 'Enviando...' : 'Salvar Workspace na Nuvem'}
+                    </button>
+                  </div>
+
+                  <div className="setting-card">
+                    <h3>2. Restaurar no Outro PC</h3>
+                    <p className="setting-hint">
+                      Lê seu backup da nuvem, mostra o que falta nesta pasta e clona tudo automaticamente em 1 clique!
+                    </p>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={syncBusy}
+                      style={{ marginTop: 6 }}
+                      onClick={handleSyncPreview}
+                    >
+                      {syncBusy ? 'Buscando...' : 'Verificar Backup na Nuvem'}
+                    </button>
+                  </div>
+                </div>
+
+                {syncPreview && (
+                  <div className="setting-card">
+                    <h3>
+                      Backup encontrado ({syncPreview.workspaceName}) —{' '}
+                      {new Date(syncPreview.updatedAt).toLocaleString('pt-BR')}
+                    </h3>
+                    <p className="setting-hint">
+                      <strong>{syncPreview.missing.length}</strong> projeto(s) novos para clonar •{' '}
+                      <strong>{syncPreview.existing.length}</strong> já existem nesta pasta (serão atualizados com pull).
+                    </p>
+
+                    {syncPreview.missing.length > 0 && (
+                      <div className="links-row" style={{ marginTop: 4 }}>
+                        {syncPreview.missing.map((m) => (
+                          <span key={m.folderName} className="tag-badge" style={{ color: '#67e8f9' }}>
+                            + Clonar: {m.folderName}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {syncPreview.nonGitFolders?.length > 0 && (
+                      <p className="setting-hint" style={{ marginTop: 6, color: '#fbbf24' }}>
+                        Obs: {syncPreview.nonGitFolders.length} pasta(s) do outro PC não tinham Git ({syncPreview.nonGitFolders.join(', ')}).
+                      </p>
+                    )}
+
+                    <div style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={syncBusy}
+                        onClick={handleSyncRestore}
+                      >
+                        {syncBusy
+                          ? 'Clonando e restaurando...'
+                          : `Clonar ${syncPreview.missing.length} e Sincronizar Tudo`}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modal: Dayflow Hub Integrado */}
       {showDayflowModal && (
         <div className="modal-backdrop" onClick={() => setShowDayflowModal(false)}>
@@ -4337,9 +4871,11 @@ export default function App() {
                   </div>
                   <div className="summary-card">
                     <div>
-                      <div className="summary-label">Streak</div>
+                      <div className="summary-label">
+                        Streak • {dayflowData.freezes > 0 ? `❄️ ${dayflowData.freezes} escudo(s)` : `próx ❄️ em ${dayflowData.nextFreezeIn}d`}
+                      </div>
                       <div className="summary-value" style={{ color: '#fbbf24' }}>
-                        🔥 {dayflowData.streak}d
+                        🔥 {dayflowData.streak}d {dayflowData.freezes > 0 ? '❄️' : ''}
                       </div>
                     </div>
                     <Sparkles size={18} style={{ color: '#fbbf24' }} />
@@ -4360,6 +4896,13 @@ export default function App() {
                     onClick={() => setDayflowTab('logs')}
                   >
                     <Timer size={14} /> Registros ({dayflowData.todayLogs.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dayflowTab === 'notes' ? 'active' : ''}`}
+                    onClick={() => setDayflowTab('notes')}
+                  >
+                    <FileText size={14} /> Notas ({dayflowData.notes.length})
                   </button>
                   <button
                     type="button"
@@ -4466,6 +5009,82 @@ export default function App() {
                         </div>
                       ))
                     )}
+                  </div>
+                )}
+
+                {dayflowTab === 'notes' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <form
+                      style={{ display: 'flex', flexDirection: 'column', gap: 7 }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!newNoteTitle.trim() && !newNoteBody.trim()) return;
+                        await addDayflowNote(dayflowUser.uid, newNoteTitle, newNoteBody);
+                        setNewNoteTitle('');
+                        setNewNoteBody('');
+                        showToast('Nota sincronizada com o Dayflow!');
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          type="text"
+                          placeholder="Título da nota..."
+                          value={newNoteTitle}
+                          onChange={(e) => setNewNoteTitle(e.target.value)}
+                          style={{
+                            flex: 1,
+                            background: '#0b0e14',
+                            border: '1px solid var(--border)',
+                            borderRadius: 9,
+                            padding: '8px 11px',
+                            fontSize: 12.5,
+                          }}
+                        />
+                        <button type="submit" className="btn-primary">
+                          + Nota
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        placeholder="Escreva um lembrete rápido (aparece no Dayflow do celular)..."
+                        value={newNoteBody}
+                        onChange={(e) => setNewNoteBody(e.target.value)}
+                        style={{
+                          background: '#0b0e14',
+                          border: '1px solid var(--border)',
+                          borderRadius: 9,
+                          padding: '8px 11px',
+                          fontSize: 12.5,
+                        }}
+                      />
+                    </form>
+
+                    <div className="checklist-list" style={{ maxHeight: 240 }}>
+                      {dayflowData.notes.length === 0 ? (
+                        <div style={{ padding: 12, fontSize: 12.5, color: 'var(--text-dim)' }}>
+                          Nenhuma nota sincronizada ainda.
+                        </div>
+                      ) : (
+                        dayflowData.notes.map((n) => (
+                          <div key={n.id} className="checklist-item" style={{ alignItems: 'flex-start' }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, fontSize: 13 }}>{n.title || 'Nota'}</div>
+                              <div style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'pre-wrap' }}>
+                                {n.content || n.body || ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Excluir nota"
+                              onClick={() => deleteDayflowNote(dayflowUser.uid, n.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 )}
 
