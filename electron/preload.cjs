@@ -1,0 +1,50 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('projectHub', {
+  scanProjects: () => ipcRenderer.invoke('projects:scan'),
+  saveProjectMeta: (projectId, meta) => ipcRenderer.invoke('projects:saveMeta', projectId, meta),
+  setGitIgnore: (projectPath, ignore) => ipcRenderer.invoke('projects:setGitIgnore', projectPath, ignore),
+  readReadme: (projectPath) => ipcRenderer.invoke('projects:readReadme', projectPath),
+  pickBannerImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickBanner', projectId, storageMode),
+  pickIconImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickIcon', projectId, storageMode),
+  onProjectsChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('projects:changed', handler);
+    return () => ipcRenderer.removeListener('projects:changed', handler);
+  },
+  listFiles: (dirPath) => ipcRenderer.invoke('projects:listFiles', dirPath),
+  readFilePreview: (filePath) => ipcRenderer.invoke('projects:readFilePreview', filePath),
+  openFileExternal: (filePath) => ipcRenderer.invoke('actions:openExplorer', filePath),
+  createProject: (payload) => ipcRenderer.invoke('projects:create', payload),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  pickRootFolder: () => ipcRenderer.invoke('settings:pickFolder'),
+  pickWallpaper: () => ipcRenderer.invoke('settings:pickWallpaper'),
+
+  openVSCode: (projectPath) => ipcRenderer.invoke('actions:openVSCode', projectPath),
+  openAntigravity: (projectPath) => ipcRenderer.invoke('actions:openAntigravity', projectPath),
+  openTerminal: (projectPath, shellType) => ipcRenderer.invoke('actions:openTerminal', projectPath, shellType),
+  openExplorer: (projectPath) => ipcRenderer.invoke('actions:openExplorer', projectPath),
+  openUrl: (url) => ipcRenderer.invoke('actions:openUrl', url),
+  runProjectCommand: (projectPath, command) => ipcRenderer.invoke('actions:runCommand', projectPath, command),
+
+  startProcess: (projectId, projectPath, command) => ipcRenderer.invoke('runner:start', projectId, projectPath, command),
+  stopProcess: (projectId) => ipcRenderer.invoke('runner:stop', projectId),
+  getRunningProcesses: () => ipcRenderer.invoke('runner:list'),
+  onRunnerLog: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('runner:log', handler);
+    return () => ipcRenderer.removeListener('runner:log', handler);
+  },
+  onRunnerStatus: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('runner:status', handler);
+    return () => ipcRenderer.removeListener('runner:status', handler);
+  },
+
+  gitStatus: (projectPath) => ipcRenderer.invoke('git:status', projectPath),
+  gitPull: (projectPath) => ipcRenderer.invoke('git:pull', projectPath),
+  gitPullAll: () => ipcRenderer.invoke('git:pullAll'),
+  gitPush: (projectPath) => ipcRenderer.invoke('git:push', projectPath),
+  gitCommitAll: (projectPath, message) => ipcRenderer.invoke('git:commitAll', projectPath, message),
+});

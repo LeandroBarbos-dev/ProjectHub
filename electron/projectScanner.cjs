@@ -1,0 +1,229 @@
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+
+const execFileAsync = promisify(execFile);
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.vscode']);
+
+const PALETTE = [
+  '#6366f1', // Indigo
+  '#ec4899', // Pink
+  '#14b8a6', // Teal
+  '#f59e0b', // Amber
+  '#3b82f6', // Blue
+  '#8b5cf6', // Violet
+  '#10b981', // Emerald
+  '#f43f5e', // Rose
+  '#06b6d4', // Cyan
+  '#f97316', // Orange
+];
+
+function hashColor(name) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return PALETTE[Math.abs(hash) % PALETTE.length];
+}
+
+async function runGit(cwd, args) {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd,
+      timeout: 4000,
+      windowsHide: true,
+    });
+    return stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+async function detectGitInfo(projectPath) {
+  const gitDir = path.join(projectPath, '.git');
+  if (!fs.existsSync(gitDir)) {
+    return { isGit: false };
+  }
+
+  const [branch, statusRaw, lastCommitRaw] = await Promise.all([
+    runGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    runGit(projectPath, ['status', '--porcelain']),
+    runGit(projectPath, ['log', '-1', '--format=%h|%s|%cr']),
+  ]);
+
+  const dirtyLines = statusRaw ? statusRaw.split(/\r?\n/).filter(Boolean) : [];
+  let lastCommit = null;
+  if (lastCommitRaw) {
+    const [hash, message, timeAgo] = lastCommitRaw.split('|');
+    lastCommit = { hash, message, timeAgo };
+  }
+
+  return {
+    isGit: true,
+    branch: branch || 'HEAD',
+    dirtyCount: dirtyLines.length,
+    lastCommit,
+  };
+}
+
+function detectStackAndScripts(projectPath, entries) {
+  const names = new Set(entries.map((e) => e.name.toLowerCase()));
+  const detected = [];
+  let npmScripts = [];
+
+  if (names.has('package.json')) {
+    detected.push('Node.js');
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      if (deps.electron) detected.push('Electron');
+      if (deps.react) detected.push('React');
+      if (deps.next) detected.push('Next.js');
+      if (deps.vite) detected.push('Vite');
+      if (deps.tailwindcss) detected.push('Tailwind');
+      if (pkg.scripts && typeof pkg.scripts === 'object') {
+        npmScripts = Object.keys(pkg.scripts).slice(0, 8);
+      }
+    } catch {
+      // Ignore malformed package.json
+    }
+  }
+
+  if (names.has('requirements.txt') || names.has('pyproject.toml') || [...names].some((n) => n.endsWith('.py'))) {
+    detected.push('Python');
+  }
+  if ([...names].some((n) => n.endsWith('.c') || n.endsWith('.cpp') || n.endsWith('.h'))) {
+    detected.push('C/C++');
+  }
+  if (names.has('index.html') || [...names].some((n) => n.endsWith('.html'))) {
+    detected.push('HTML/CSS');
+  }
+  if (names.has('pom.xml') || [...names].some((n) => n.endsWith('.java'))) {
+    detected.push('Java');
+  }
+
+  return {
+    stack: [...new Set(detected)].slice(0, 4),
+    npmScripts,
+  };
+}
+
+function readReadmeContent(projectPath) {
+  try {
+    const entries = fs.readdirSync(projectPath, { withFileTypes: true });
+    const readmeEntry = entries.find((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
+    if (!readmeEntry) return null;
+    return fs.readFileSync(path.join(projectPath, readmeEntry.name), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function resolveProjectAsset(projectPath, value) {
+  if (!value || typeof value !== 'string') return '';
+  if (value.startsWith('.projecthub/') || value.startsWith('.projecthub\\')) {
+    const abs = path.join(projectPath, value);
+    if (fs.existsSync(abs)) {
+      return `hub://local-asset/?p=${encodeURIComponent(abs)}`;
+    }
+    return '';
+  }
+  return value;
+}
+
+function readLocalProjectMeta(projectPath) {
+  const localFile = path.join(projectPath, '.projecthub', 'project.json');
+  if (!fs.existsSync(localFile)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(localFile, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function isProjectHubGitIgnored(projectPath) {
+  const gitignorePath = path.join(projectPath, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) return false;
+  try {
+    const content = fs.readFileSync(gitignorePath, 'utf8');
+    return content.split(/\r?\n/).some((line) => {
+      const trimmed = line.trim();
+      return trimmed === '.projecthub' || trimmed === '.projecthub/' || trimmed === '/.projecthub' || trimmed === '/.projecthub/';
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function scanProjects(rootDir, metaMap = {}) {
+  if (!rootDir || !fs.existsSync(rootDir)) {
+    return [];
+  }
+
+  const dirEntries = fs.readdirSync(rootDir, { withFileTypes: true });
+  const folders = dirEntries.filter((entry) => entry.isDirectory() && !IGNORED_DIRS.has(entry.name) && !entry.name.startsWith('.'));
+
+  const projects = await Promise.all(
+    folders.map(async (folder) => {
+      const fullPath = path.join(rootDir, folder.name);
+      let entries = [];
+      let mtimeMs = 0;
+
+      try {
+        entries = fs.readdirSync(fullPath, { withFileTypes: true });
+        mtimeMs = fs.statSync(fullPath).mtimeMs;
+      } catch {
+        // Fallback if folder is unreadable
+      }
+
+      const [git, stackInfo] = await Promise.all([
+        detectGitInfo(fullPath),
+        Promise.resolve(detectStackAndScripts(fullPath, entries)),
+      ]);
+
+      const hasReadme = entries.some((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
+      const centralMeta = metaMap[folder.name] || {};
+      const localMeta = readLocalProjectMeta(fullPath);
+      const storageMode = centralMeta.storageMode || (localMeta ? 'local' : 'central');
+      const savedMeta = localMeta ? { ...centralMeta, ...localMeta } : centralMeta;
+      const gitIgnored = git.isGit ? isProjectHubGitIgnored(fullPath) : false;
+
+      return {
+        id: folder.name,
+        folderName: folder.name,
+        path: fullPath,
+        storageMode,
+        hasLocalConfig: Boolean(localMeta),
+        gitIgnored,
+        displayName: savedMeta.displayName || folder.name,
+        description: savedMeta.description || '',
+        color: savedMeta.color || hashColor(folder.name),
+        icon: resolveProjectAsset(fullPath, savedMeta.icon) || '📁',
+        banner: resolveProjectAsset(fullPath, savedMeta.banner) || '',
+        tags: Array.isArray(savedMeta.tags) && savedMeta.tags.length > 0 ? savedMeta.tags : stackInfo.stack,
+        detectedStack: stackInfo.stack,
+        npmScripts: stackInfo.npmScripts,
+        pinned: Boolean(savedMeta.pinned),
+        archived: Boolean(savedMeta.archived),
+        status: savedMeta.status || 'active',
+        runCommand: savedMeta.runCommand || '',
+        tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
+        links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
+        notes: savedMeta.notes || '',
+        mtimeMs,
+        fileCount: entries.length,
+        git,
+        hasReadme,
+      };
+    })
+  );
+
+  return projects.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.mtimeMs - a.mtimeMs;
+  });
+}
+
+module.exports = { scanProjects, readReadmeContent };
