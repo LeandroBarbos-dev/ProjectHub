@@ -1095,6 +1095,42 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('github:listRepos', async () => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    if (!token) return { ok: false, error: 'GitHub não conectado.', repos: [] };
+    try {
+      const res = await fetch(
+        'https://api.github.com/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator',
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'ProjectHub-Electron',
+          },
+        }
+      );
+      if (!res.ok) {
+        return { ok: false, error: `Erro GitHub (HTTP ${res.status})`, repos: [] };
+      }
+      const raw = await res.json();
+      const repos = (Array.isArray(raw) ? raw : []).map((r) => ({
+        id: r.id,
+        name: r.name,
+        fullName: r.full_name,
+        description: r.description || '',
+        cloneUrl: r.clone_url,
+        htmlUrl: r.html_url,
+        isPrivate: Boolean(r.private),
+        language: r.language || '',
+        updatedAt: r.updated_at || '',
+      }));
+      return { ok: true, repos };
+    } catch (err) {
+      return { ok: false, error: err.message, repos: [] };
+    }
+  });
+
   ipcMain.handle('github:publish', async (_event, { projectPath, repoName, description, isPrivate }) => {
     const settings = readJsonStore('settings.json', {});
     const token = (settings.githubToken || '').trim();
@@ -1446,6 +1482,22 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('git:fetch', (_event, projectPath) => runGitCommand(projectPath, ['fetch']));
+  ipcMain.handle('git:fetchAll', async () => {
+    const settings = readJsonStore('settings.json', {});
+    const rootDir = settings.rootDir || '';
+    if (!rootDir) return { total: 0, okCount: 0 };
+    const metaMap = readJsonStore('projects-meta.json', {});
+    const projects = await scanProjects(rootDir, metaMap);
+    const gitProjects = projects.filter((p) => p.git?.isGit && !p.archived);
+    let okCount = 0;
+    await Promise.all(
+      gitProjects.map(async (p) => {
+        const res = await runGitCommand(p.path, ['fetch', '--quiet']);
+        if (res.ok) okCount += 1;
+      })
+    );
+    return { total: gitProjects.length, okCount };
+  });
 
   ipcMain.handle('git:pull', (_event, projectPath) => runGitCommand(projectPath, ['pull']));
   ipcMain.handle('git:pullAll', async () => {

@@ -403,6 +403,9 @@ export default function App() {
     openWith: 'antigravity',
   });
   const [creatingProj, setCreatingProj] = useState(false);
+  const [ghRepos, setGhRepos] = useState([]);
+  const [ghReposLoading, setGhReposLoading] = useState(false);
+  const [ghRepoSearch, setGhRepoSearch] = useState('');
 
   const [toast, setToast] = useState('');
   const searchRef = useRef(null);
@@ -434,7 +437,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadAll();
+    loadAll().then(() => {
+      window.projectHub.gitFetchAll().then((res) => {
+        if (res?.okCount > 0) loadAll();
+      });
+    });
     window.projectHub.getAppVersion().then((v) => {
       if (v?.version) setAppVersion(v.version);
     });
@@ -939,6 +946,20 @@ export default function App() {
     setActivityLoading(false);
   };
 
+  const loadGitHubReposList = async () => {
+    if (!appSettings.githubToken) return;
+    setGhReposLoading(true);
+    const res = await window.projectHub.listGitHubRepos();
+    if (res.ok) setGhRepos(res.repos || []);
+    setGhReposLoading(false);
+  };
+
+  useEffect(() => {
+    if (showNewModal && newModalMode === 'clone' && appSettings.githubToken && ghRepos.length === 0) {
+      loadGitHubReposList();
+    }
+  }, [showNewModal, newModalMode, appSettings.githubToken]);
+
   const handlePullAll = async () => {
     showToast('Fazendo Git Pull em todos os repositórios...');
     const res = await window.projectHub.gitPullAll();
@@ -1168,8 +1189,14 @@ export default function App() {
           </button>
           <button
             className="titlebar-util-btn"
-            onClick={loadAll}
-            title="Recarregar pastas"
+            onClick={async () => {
+              showToast('Atualizando pastas e verificando origin (git fetch)...');
+              await loadAll();
+              await window.projectHub.gitFetchAll();
+              await loadAll();
+              showToast('Tudo atualizado!');
+            }}
+            title="Recarregar pastas e verificar atualizações no Git (fetch)"
           >
             <RefreshCw size={14} />
           </button>
@@ -1890,20 +1917,45 @@ export default function App() {
                       <div className="git-branch">
                         <GitBranch size={14} />
                         <span>{project.git.branch}</span>
-                        {(project.git.ahead > 0 || project.git.behind > 0) && (
-                          <span className="git-sync-pill" title="Commits à frente / atrás do origin">
-                            {project.git.ahead > 0 ? `↑${project.git.ahead}` : ''}
-                            {project.git.ahead > 0 && project.git.behind > 0 ? ' ' : ''}
-                            {project.git.behind > 0 ? `↓${project.git.behind}` : ''}
-                          </span>
+                        {project.git.behind > 0 && (
+                          <button
+                            type="button"
+                            className="localhost-pill"
+                            style={{ padding: '1px 7px', fontSize: 10.5 }}
+                            title={`${project.git.behind} commit(s) novos no origin — clique para dar git pull`}
+                            onClick={async () => {
+                              showToast(`Puxando novidades em ${project.displayName}...`);
+                              const res = await window.projectHub.gitPull(project.path);
+                              showToast(res.ok ? `Pull concluído em ${project.displayName}!` : res.output);
+                              loadAll();
+                            }}
+                          >
+                            ↓{project.git.behind} no origin
+                          </button>
+                        )}
+                        {project.git.ahead > 0 && (
+                          <button
+                            type="button"
+                            className="git-sync-pill"
+                            style={{ border: 'none', cursor: 'pointer' }}
+                            title={`${project.git.ahead} commit(s) locais prontos para push — clique para enviar`}
+                            onClick={async () => {
+                              showToast(`Enviando commits de ${project.displayName}...`);
+                              const res = await window.projectHub.gitPush(project.path);
+                              showToast(res.ok ? `Push concluído em ${project.displayName}!` : res.output);
+                              loadAll();
+                            }}
+                          >
+                            ↑{project.git.ahead} enviar
+                          </button>
                         )}
                       </div>
 
                       {project.git.dirtyCount > 0 ? (
                         <span className="git-dirty">{project.git.dirtyCount} alterados</span>
-                      ) : (
-                        <span className="git-clean">Limpo</span>
-                      )}
+                      ) : project.git.behind === 0 && project.git.ahead === 0 ? (
+                        <span className="git-clean">Atualizado</span>
+                      ) : null}
 
                       <div className="git-actions-mini">
                         {project.git.remoteUrl && (
@@ -2054,6 +2106,110 @@ export default function App() {
             <form onSubmit={handleCreateProject}>
               {newModalMode === 'clone' ? (
                 <>
+                  {appSettings.githubToken && (
+                    <div className="form-group">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label>Seus repositórios no GitHub ({ghRepos.length})</label>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '3px 8px', fontSize: 11 }}
+                          onClick={loadGitHubReposList}
+                          disabled={ghReposLoading}
+                        >
+                          {ghReposLoading ? 'Carregando...' : 'Recarregar lista'}
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Filtrar seus repositórios..."
+                        value={ghRepoSearch}
+                        onChange={(e) => setGhRepoSearch(e.target.value)}
+                        style={{ marginBottom: 6 }}
+                      />
+                      <div className="checklist-list" style={{ maxHeight: 175 }}>
+                        {ghReposLoading ? (
+                          <div style={{ padding: 10, fontSize: 12, color: 'var(--text-dim)' }}>
+                            Buscando repositórios da sua conta...
+                          </div>
+                        ) : (
+                          ghRepos
+                            .filter((r) => {
+                              const q = ghRepoSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                r.name.toLowerCase().includes(q) ||
+                                r.fullName.toLowerCase().includes(q) ||
+                                r.description.toLowerCase().includes(q)
+                              );
+                            })
+                            .map((repo) => {
+                              const alreadyLocal = projects.some(
+                                (p) =>
+                                  p.folderName.toLowerCase() === repo.name.toLowerCase() ||
+                                  (p.git?.remoteUrl && p.git.remoteUrl.toLowerCase() === repo.htmlUrl.toLowerCase())
+                              );
+                              const isSelected = cloneProj.repoUrl === repo.cloneUrl;
+                              return (
+                                <div
+                                  key={repo.id}
+                                  className="checklist-item"
+                                  style={{
+                                    cursor: 'pointer',
+                                    borderColor: isSelected ? 'var(--accent)' : undefined,
+                                    background: isSelected ? 'rgba(99, 102, 241, 0.16)' : undefined,
+                                  }}
+                                  onClick={() =>
+                                    setCloneProj({
+                                      ...cloneProj,
+                                      repoUrl: repo.cloneUrl,
+                                      folderName: repo.name,
+                                    })
+                                  }
+                                >
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                      <span>{repo.name}</span>
+                                      {repo.isPrivate && (
+                                        <span className="tag-badge" style={{ padding: '1px 5px', fontSize: 10 }}>
+                                          Privado
+                                        </span>
+                                      )}
+                                      {repo.language && (
+                                        <span className="tag-badge" style={{ padding: '1px 5px', fontSize: 10 }}>
+                                          {repo.language}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {repo.description && (
+                                      <div
+                                        style={{
+                                          fontSize: 11,
+                                          color: 'var(--text-dim)',
+                                          whiteSpace: 'nowrap',
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                        }}
+                                      >
+                                        {repo.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {alreadyLocal ? (
+                                    <span style={{ fontSize: 11, color: '#34d399', flexShrink: 0 }}>Já local</span>
+                                  ) : (
+                                    <span style={{ fontSize: 11, color: '#a5b4fc', flexShrink: 0 }}>
+                                      {isSelected ? 'Selecionado' : 'Selecionar'}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="form-group">
                     <label>Link do repositório GitHub (.git ou URL)</label>
                     <input
