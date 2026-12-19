@@ -1,26 +1,48 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import hljs from 'highlight.js';
 import {
+  subscribeDayflowAuth,
+  signInDayflowGoogle,
+  signInDayflowGoogleRedirect,
+  signOutDayflow,
+  subscribeDayflowData,
+  startDayflowFocus,
+  stopDayflowFocus,
+  toggleDayflowBlockDone,
+  addQuickDayflowBlock,
+  sendTaskToDayflowToday,
+} from './dayflowService.js';
+import {
+  Activity,
   Archive,
   ArchiveRestore,
   ArrowDownToLine,
   ArrowUpFromLine,
+  Bookmark,
   BookOpen,
   CheckSquare,
   ChevronDown,
   ChevronUp,
   Code2,
   Copy,
+  Database,
+  Eye,
+  EyeOff,
   ExternalLink,
   FileText,
   Folder,
+  FolderCog,
   FolderOpen,
   FolderPlus,
   FolderTree,
   GitBranch,
   GitCommitHorizontal,
+  HardDrive,
   Image as ImageIcon,
+  KeyRound,
+  Layers,
   LayoutGrid,
   Link2,
   List,
@@ -28,14 +50,17 @@ import {
   Minimize2,
   Palette,
   Pencil,
+  PictureInPicture2,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Square,
   Star,
   Terminal,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -63,10 +88,11 @@ const BANNER_PRESETS = [
 ];
 
 const APP_THEMES = [
-  { id: 'dark', label: 'Obsidian (Padrão)', color: '#0b0e14' },
+  { id: 'dark', label: 'Obsidian (Escuro)', color: '#0b0e14' },
   { id: 'midnight', label: 'Midnight Indigo', color: '#070b18' },
   { id: 'emerald', label: 'Deep Emerald', color: '#05110e' },
   { id: 'rose', label: 'Rose Noir', color: '#14080e' },
+  { id: 'light', label: 'Claro (Light)', color: '#f1f5f9' },
 ];
 
 const PROJECT_TEMPLATES = [
@@ -103,6 +129,108 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function highlightCode(content, filename) {
+  if (!content) return '';
+  try {
+    const ext = (filename || '').split('.').pop()?.toLowerCase();
+    const langMap = {
+      js: 'javascript',
+      jsx: 'javascript',
+      cjs: 'javascript',
+      mjs: 'javascript',
+      ts: 'typescript',
+      tsx: 'typescript',
+      py: 'python',
+      go: 'go',
+      html: 'xml',
+      css: 'css',
+      json: 'json',
+      md: 'markdown',
+      sh: 'bash',
+      ps1: 'powershell',
+      yml: 'yaml',
+      yaml: 'yaml',
+      c: 'c',
+      cpp: 'cpp',
+      java: 'java',
+    };
+    const lang = langMap[ext];
+    if (lang && hljs.getLanguage(lang)) {
+      return hljs.highlight(content, { language: lang }).value;
+    }
+    return hljs.highlightAuto(content).value;
+  } catch {
+    return content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+}
+
+const COMMIT_PRESETS = [
+  'chore({project}): atualização {date} {time} ({files} arq)',
+  'feat({project}): progresso {date}',
+  'wip: {project} [{branch}] {date} {time}',
+  'release({project}): {version} - {date}',
+];
+
+const DEFAULT_SNIPPETS = [
+  // Git básicos e mais usados
+  { id: 'g1', category: 'Git', title: 'Ver status dos arquivos alterados', command: 'git status' },
+  { id: 'g2', category: 'Git', title: 'Puxar atualizações (Pull)', command: 'git pull' },
+  { id: 'g3', category: 'Git', title: 'Adicionar tudo e commitar', command: 'git add . && git commit -m "update"' },
+  { id: 'g4', category: 'Git', title: 'Enviar commits para o remoto (Push)', command: 'git push' },
+  { id: 'g5', category: 'Git', title: 'Listar todas as branches', command: 'git branch -a' },
+  { id: 'g6', category: 'Git', title: 'Criar e trocar para nova branch', command: 'git checkout -b feat/nova-feature' },
+  { id: 'g7', category: 'Git', title: 'Voltar para a branch main', command: 'git checkout main' },
+  { id: 'g8', category: 'Git', title: 'Mesclar branch na atual (Merge)', command: 'git merge nome-da-branch' },
+  { id: 'g9', category: 'Git', title: 'Ver últimos 15 commits resumidos', command: 'git log --oneline -n 15' },
+  { id: 'g10', category: 'Git', title: 'Desfazer último commit (mantendo arquivos)', command: 'git reset --soft HEAD~1' },
+  { id: 'g11', category: 'Git', title: 'Descartar alterações locais não commitadas', command: 'git checkout -- .' },
+  { id: 'g12', category: 'Git', title: 'Guardar alterações temporariamente (Stash)', command: 'git stash push -m "wip"' },
+  { id: 'g13', category: 'Git', title: 'Recuperar último Stash', command: 'git stash pop' },
+  // Node / npm
+  { id: 'n1', category: 'Node', title: 'Instalar dependências', command: 'npm install' },
+  { id: 'n2', category: 'Node', title: 'Rodar servidor de desenvolvimento', command: 'npm run dev' },
+  { id: 'n3', category: 'Node', title: 'Gerar build de produção', command: 'npm run build' },
+  { id: 'n4', category: 'Node', title: 'Instalação limpa (npm ci)', command: 'npm ci' },
+  // Python
+  { id: 'p1', category: 'Python', title: 'Criar ambiente virtual (.venv)', command: 'python -m venv .venv' },
+  { id: 'p2', category: 'Python', title: 'Ativar .venv no PowerShell', command: '.\\.venv\\Scripts\\Activate.ps1' },
+  { id: 'p3', category: 'Python', title: 'Instalar requirements.txt', command: 'pip install -r requirements.txt' },
+  // Firebase & Docker
+  { id: 'f1', category: 'Firebase', title: 'Deploy completo Firebase', command: 'npx firebase deploy' },
+  { id: 'f2', category: 'Firebase', title: 'Deploy apenas Hosting', command: 'npx firebase deploy --only hosting' },
+  { id: 'd1', category: 'Docker', title: 'Subir containers em background com build', command: 'docker compose up -d --build' },
+  { id: 'd2', category: 'Docker', title: 'Parar e remover containers', command: 'docker compose down' },
+];
+
+function buildDefaultCommitMessage(template, project) {
+  const now = new Date();
+  const date = now.toLocaleDateString('pt-BR');
+  const time = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const tpl = (template || COMMIT_PRESETS[0]).trim();
+  return tpl
+    .replace(/\{project\}/gi, project?.displayName || project?.folderName || 'projeto')
+    .replace(/\{branch\}/gi, project?.git?.branch || 'main')
+    .replace(/\{date\}/gi, date)
+    .replace(/\{time\}/gi, time)
+    .replace(/\{files\}/gi, String(project?.git?.dirtyCount ?? 0))
+    .replace(/\{version\}/gi, project?.pkgVersion || 'v1.0.0');
+}
+
+function formatElapsedTimer(startTime) {
+  if (!startTime) return '00:00:00';
+  const totalSec = Math.max(0, Math.floor((Date.now() - startTime) / 1000));
+  const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+  const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const s = String(totalSec % 60).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
+function extractPortLabel(url) {
+  if (!url) return '';
+  const m = url.match(/:(\d+)/);
+  return m ? `:${m[1]}` : 'Localhost';
+}
+
 function getDefaultStartCommand(project) {
   if (project.runCommand) return project.runCommand;
   const scripts = project.npmScripts || [];
@@ -110,6 +238,10 @@ function getDefaultStartCommand(project) {
   if (scripts.includes('start')) return 'npm start';
   if (scripts.includes('preview')) return 'npm run preview';
   return '';
+}
+
+function isVideoUrl(url) {
+  return typeof url === 'string' && /\.(mp4|webm|mov|mkv)(\?.*)?$/i.test(url);
 }
 
 function getBannerStyle(banner) {
@@ -132,7 +264,39 @@ function formatRelativeDate(mtimeMs) {
 export default function App() {
   const [projects, setProjects] = useState([]);
   const [rootDir, setRootDir] = useState('');
-  const [appSettings, setAppSettings] = useState({ theme: 'dark', wallpaper: '', viewMode: 'grid', gridSize: 'medium', defaultStorage: 'central' });
+  const [appSettings, setAppSettings] = useState({
+    theme: 'dark',
+    accentColor: '',
+    wallpaper: '',
+    recentWallpapers: [],
+    wallpaperBlur: 8,
+    wallpaperOpacity: 72,
+    bgMaterial: 'none',
+    glassOpacity: 45,
+    fontPreset: 'system',
+    viewMode: 'grid',
+    gridSize: 'medium',
+    sortBy: 'recent',
+    customOrder: [],
+    showSummary: true,
+    lastOpenedProjectId: '',
+    defaultStorage: 'central',
+    terminal: 'cmd',
+    commitTemplate: COMMIT_PRESETS[0],
+    minimizeToTray: false,
+    globalShortcutEnabled: true,
+    widgetAlwaysOnTop: false,
+    autoLaunch: false,
+    snippets: null,
+    githubToken: '',
+    githubUser: '',
+    workspaces: [],
+  });
+  const [draggedId, setDraggedId] = useState(null);
+  const [dragOverId, setDragOverId] = useState(null);
+  const [ghTokenInput, setGhTokenInput] = useState('');
+  const [ghPublishing, setGhPublishing] = useState(false);
+  const [ghPublishPrivate, setGhPublishPrivate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all'); // all | pinned | git | archived
@@ -143,7 +307,23 @@ export default function App() {
   const [detailsTab, setDetailsTab] = useState('overview'); // overview | readme | files | console | git
   const [detailsFullscreen, setDetailsFullscreen] = useState(false);
   const [showNewModal, setShowNewModal] = useState(false);
-  const [showThemeModal, setShowThemeModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState('general'); // general | appearance | storage | github
+
+  // Command Palette state
+  const [showPalette, setShowPalette] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteIndex, setPaletteIndex] = useState(0);
+
+  // .env Editor & Disk Cleanup state
+  const [envRows, setEnvRows] = useState([]);
+  const [envExists, setEnvExists] = useState(false);
+  const [diskItems, setDiskItems] = useState([]);
+  const [cleaningDir, setCleaningDir] = useState('');
+
+  // Stack Commands state
+  const [newStackLabel, setNewStackLabel] = useState('');
+  const [newStackCmd, setNewStackCmd] = useState('');
 
   // Runner state
   const [runningMap, setRunningMap] = useState({});
@@ -153,11 +333,50 @@ export default function App() {
   // Details Modal state
   const [readmeContent, setReadmeContent] = useState('');
   const [readmeLoading, setReadmeLoading] = useState(false);
+  const [editingReadme, setEditingReadme] = useState(false);
+  const [readmeDraft, setReadmeDraft] = useState('');
+
+  // Snippets Modal state
+  const [showSnippetsModal, setShowSnippetsModal] = useState(false);
+  const [snippetFilter, setSnippetFilter] = useState('Todos');
+  const [snippetSearch, setSnippetSearch] = useState('');
+  const [showAddSnippet, setShowAddSnippet] = useState(false);
+  const [snippetTargetProjId, setSnippetTargetProjId] = useState('');
+  const [newSnippet, setNewSnippet] = useState({ title: '', category: 'Git', command: '' });
+
+  // Activity Heatmap Modal state
+  const [showActivityModal, setShowActivityModal] = useState(false);
+  const [activityData, setActivityData] = useState(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityOnlyMine, setActivityOnlyMine] = useState(true);
+
+  // Dayflow Integration state
+  const [dayflowUser, setDayflowUser] = useState(null);
+  const [dayflowData, setDayflowData] = useState({
+    activeSession: null,
+    todayMinutes: 0,
+    todayLogsCount: 0,
+    todayLogs: [],
+    dayBlocks: [],
+    goals: [],
+    streak: 0,
+  });
+  const [dayflowTick, setDayflowTick] = useState(0);
+  const [dayflowCategory, setDayflowCategory] = useState('projetos');
+  const [dayflowLoggingIn, setDayflowLoggingIn] = useState(false);
+  const [showDayflowModal, setShowDayflowModal] = useState(false);
+  const [dayflowTab, setDayflowTab] = useState('today'); // today | logs | goals
+  const [newDayflowBlockTitle, setNewDayflowBlockTitle] = useState('');
+
+  // App Version & GitHub Releases Update state
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [newTaskText, setNewTaskText] = useState('');
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [notesDraft, setNotesDraft] = useState('');
-  const [gitDetails, setGitDetails] = useState({ status: '', log: '', loading: false });
+  const [gitDetails, setGitDetails] = useState({ status: '', log: '', branches: [], currentBranch: '', diff: '', showDiff: false, loading: false });
   const [commitMsg, setCommitMsg] = useState('');
 
   // File Explorer state
@@ -168,13 +387,22 @@ export default function App() {
   const [expandedRows, setExpandedRows] = useState({});
 
   // New Project Modal state
+  const [newModalMode, setNewModalMode] = useState('create'); // create | clone
   const [newProj, setNewProj] = useState({
     name: '',
     template: 'web',
     initGit: true,
     createReadme: true,
+    publishGitHub: false,
+    isPrivate: false,
     openWith: 'antigravity',
   });
+  const [cloneProj, setCloneProj] = useState({
+    repoUrl: '',
+    folderName: '',
+    openWith: 'antigravity',
+  });
+  const [creatingProj, setCreatingProj] = useState(false);
 
   const [toast, setToast] = useState('');
   const searchRef = useRef(null);
@@ -207,6 +435,12 @@ export default function App() {
 
   useEffect(() => {
     loadAll();
+    window.projectHub.getAppVersion().then((v) => {
+      if (v?.version) setAppVersion(v.version);
+    });
+    window.projectHub.checkForUpdates().then((res) => {
+      if (res?.ok && res.hasUpdate) setUpdateInfo(res);
+    });
     window.projectHub.getRunningProcesses().then((procs) => {
       setRunningMap(procs);
       const initialLogs = {};
@@ -223,10 +457,10 @@ export default function App() {
       }));
     });
 
-    const unsubStatus = window.projectHub.onRunnerStatus(({ projectId, running, command }) => {
+    const unsubStatus = window.projectHub.onRunnerStatus(({ projectId, running, command, detectedUrl }) => {
       setRunningMap((prev) => {
         const next = { ...prev };
-        if (running) next[projectId] = { running: true, command };
+        if (running) next[projectId] = { running: true, command, detectedUrl: detectedUrl || prev[projectId]?.detectedUrl || null };
         else delete next[projectId];
         return next;
       });
@@ -236,16 +470,32 @@ export default function App() {
       loadAll();
     });
 
+    const unsubPalette = window.projectHub.onOpenPalette(() => {
+      setShowPalette(true);
+      setPaletteQuery('');
+      setPaletteIndex(0);
+    });
+
+    const unsubDayflowAuth = subscribeDayflowAuth((user) => {
+      setDayflowUser(user || null);
+    });
+
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        searchRef.current?.focus();
+        setShowPalette((prev) => !prev);
+        setPaletteQuery('');
+        setPaletteIndex(0);
       }
       if (e.key === 'Escape') {
         setEditingProject(null);
         setDetailsProject(null);
         setShowNewModal(false);
-        setShowThemeModal(false);
+        setShowSettingsModal(false);
+        setShowPalette(false);
+        setShowSnippetsModal(false);
+        setShowActivityModal(false);
+        setShowDayflowModal(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -254,12 +504,36 @@ export default function App() {
       unsubLog();
       unsubStatus();
       unsubChanged();
+      unsubPalette();
+      unsubDayflowAuth();
     };
   }, []);
 
+  useEffect(() => {
+    if (!dayflowUser?.uid) {
+      setDayflowData({
+        activeSession: null,
+        todayMinutes: 0,
+        todayLogsCount: 0,
+        todayLogs: [],
+        dayBlocks: [],
+        goals: [],
+        streak: 0,
+      });
+      return () => {};
+    }
+    return subscribeDayflowData(dayflowUser.uid, (data) => setDayflowData(data));
+  }, [dayflowUser?.uid]);
+
+  useEffect(() => {
+    if (!dayflowData.activeSession?.startTime) return () => {};
+    const timer = setInterval(() => setDayflowTick((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, [dayflowData.activeSession?.startTime]);
+
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return projects.filter((p) => {
+    const list = projects.filter((p) => {
       if (filter === 'archived') {
         if (!p.archived) return false;
       } else {
@@ -275,7 +549,48 @@ export default function App() {
         p.tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [projects, search, filter]);
+
+    const sortBy = appSettings.sortBy || 'recent';
+    const orderMap = new Map((appSettings.customOrder || []).map((id, idx) => [id, idx]));
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'manual') {
+        const ia = orderMap.has(a.id) ? orderMap.get(a.id) : 9999;
+        const ib = orderMap.has(b.id) ? orderMap.get(b.id) : 9999;
+        if (ia !== ib) return ia - ib;
+      }
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (sortBy === 'alpha') return a.displayName.localeCompare(b.displayName);
+      if (sortBy === 'mostUsed') return (b.openCount || 0) - (a.openCount || 0);
+      if (sortBy === 'progress') {
+        const pa = a.tasks?.length ? a.tasks.filter((t) => t.done).length / a.tasks.length : -1;
+        const pb = b.tasks?.length ? b.tasks.filter((t) => t.done).length / b.tasks.length : -1;
+        return pb - pa;
+      }
+      return b.mtimeMs - a.mtimeMs;
+    });
+  }, [projects, search, filter, appSettings.sortBy, appSettings.customOrder]);
+
+  const trackProjectOpen = async (project) => {
+    await window.projectHub.saveProjectMeta(project.id, {
+      openCount: (project.openCount || 0) + 1,
+      lastOpenedAt: Date.now(),
+    });
+    await updateSettings({ lastOpenedProjectId: project.id });
+  };
+
+  const handleDropReorder = async (targetId) => {
+    if (!draggedId || draggedId === targetId) return;
+    const ids = filteredProjects.map((p) => p.id);
+    const fromIdx = ids.indexOf(draggedId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, draggedId);
+    await updateSettings({ customOrder: ids, sortBy: 'manual' });
+    setDraggedId(null);
+    setDragOverId(null);
+  };
 
   const updateSettings = async (patch) => {
     const next = await window.projectHub.saveSettings(patch);
@@ -316,9 +631,34 @@ export default function App() {
   const handleChangeRoot = async () => {
     const picked = await window.projectHub.pickRootFolder();
     if (!picked) return;
-    await updateSettings({ rootDir: picked });
+    const currentWs = appSettings.workspaces || [];
+    const exists = currentWs.some((w) => w.path.toLowerCase() === picked.toLowerCase());
+    const folderName = picked.split(/[/\\]/).filter(Boolean).pop() || 'Workspace';
+    const nextWs = exists
+      ? currentWs
+      : [...currentWs, { id: `ws-${Date.now()}`, name: folderName, path: picked }];
+    await updateSettings({ rootDir: picked, workspaces: nextWs });
     await loadAll();
-    showToast('Pasta de projetos atualizada!');
+    showToast(`Workspace "${folderName}" salvo e ativado!`);
+  };
+
+  const handleSelectWorkspace = async (ws) => {
+    if (ws.path === rootDir) return;
+    await updateSettings({ rootDir: ws.path });
+    await loadAll();
+    showToast(`Workspace: ${ws.name}`);
+  };
+
+  const handleRemoveWorkspace = async (e, wsId) => {
+    e.stopPropagation();
+    const currentWs = appSettings.workspaces || [];
+    const nextWs = currentWs.filter((w) => w.id !== wsId);
+    const removedWasActive = currentWs.find((w) => w.id === wsId)?.path === rootDir;
+    const patch = { workspaces: nextWs };
+    if (removedWasActive) patch.rootDir = nextWs[0]?.path || '';
+    await updateSettings(patch);
+    await loadAll();
+    showToast('Workspace removido.');
   };
 
   const openDetails = async (project, initialTab = 'overview') => {
@@ -329,14 +669,17 @@ export default function App() {
     setNewLinkUrl('');
     setNotesDraft(project.notes || '');
     setCommitMsg('');
+    setEditingReadme(false);
 
     if (project.hasReadme) {
       setReadmeLoading(true);
       const md = await window.projectHub.readReadme(project.path);
-      setReadmeContent(md || '*README vazio ou ilegível.*');
+      setReadmeContent(md || '');
+      setReadmeDraft(md || '');
       setReadmeLoading(false);
     } else {
       setReadmeContent('');
+      setReadmeDraft(`# ${project.displayName}\n\n${project.description || ''}\n`);
     }
 
     if (project.git?.isGit) {
@@ -344,6 +687,100 @@ export default function App() {
     }
 
     loadExplorerDir(project.path);
+    loadEnvAndDisk(project.path);
+  };
+
+  const loadEnvAndDisk = async (projectPath) => {
+    const [envRes, diskRes] = await Promise.all([
+      window.projectHub.readEnvFile(projectPath),
+      window.projectHub.getDiskInfo(projectPath),
+    ]);
+    setEnvExists(Boolean(envRes.exists));
+    const parsed = (envRes.content || '')
+      .split(/\r?\n/)
+      .filter((line) => line.trim() && !line.trim().startsWith('#'))
+      .map((line, idx) => {
+        const eq = line.indexOf('=');
+        if (eq === -1) return { id: `e-${idx}`, key: line.trim(), value: '', revealed: false };
+        return {
+          id: `e-${idx}-${Date.now()}`,
+          key: line.slice(0, eq).trim(),
+          value: line.slice(eq + 1),
+          revealed: false,
+        };
+      });
+    setEnvRows(parsed);
+    setDiskItems(diskRes.items || []);
+  };
+
+  const handleSaveEnv = async () => {
+    if (!detailsProject) return;
+    const content = envRows
+      .filter((r) => r.key.trim())
+      .map((r) => `${r.key.trim()}=${r.value}`)
+      .join('\n');
+    const res = await window.projectHub.saveEnvFile(detailsProject.path, content + (content ? '\n' : ''));
+    if (res.ok) {
+      setEnvExists(true);
+      showToast('.env salvo com sucesso!');
+    } else {
+      showToast(`Erro ao salvar .env: ${res.error}`);
+    }
+  };
+
+  const handleCleanDeps = async (dirName) => {
+    if (!detailsProject) return;
+    setCleaningDir(dirName);
+    const res = await window.projectHub.cleanDepsDir(detailsProject.path, dirName);
+    setCleaningDir('');
+    if (res.ok) {
+      showToast(`"${dirName}" removido com sucesso!`);
+      await loadEnvAndDisk(detailsProject.path);
+    } else {
+      showToast(res.error || `Erro ao remover ${dirName}`);
+    }
+  };
+
+  const handleAddStackCommand = async (e) => {
+    e.preventDefault();
+    if (!detailsProject || !newStackLabel.trim() || !newStackCmd.trim()) return;
+    const next = [
+      ...(detailsProject.stackCommands || []),
+      { id: `sc-${Date.now()}`, label: newStackLabel.trim(), command: newStackCmd.trim() },
+    ];
+    await window.projectHub.saveProjectMeta(detailsProject.id, { stackCommands: next });
+    setNewStackLabel('');
+    setNewStackCmd('');
+    await loadAll();
+  };
+
+  const handleDeleteStackCommand = async (scId) => {
+    if (!detailsProject) return;
+    const next = (detailsProject.stackCommands || []).filter((s) => s.id !== scId);
+    await window.projectHub.saveProjectMeta(detailsProject.id, { stackCommands: next });
+    await loadAll();
+  };
+
+  const handleStartAllStack = async (project) => {
+    const list = project.stackCommands || [];
+    for (const sc of list) {
+      const procId = `${project.id}::${sc.id}`;
+      if (!runningMap[procId]?.running) {
+        await window.projectHub.startProcess(procId, project.path, sc.command);
+      }
+    }
+    showToast(`Subindo ${list.length} processos da stack...`);
+  };
+
+  const handleStopAllStack = async (project) => {
+    const list = project.stackCommands || [];
+    for (const sc of list) {
+      const procId = `${project.id}::${sc.id}`;
+      if (runningMap[procId]?.running) {
+        await window.projectHub.stopProcess(procId);
+      }
+    }
+    showToast('Parando processos da stack...');
   };
 
   const loadExplorerDir = async (dirPath) => {
@@ -375,13 +812,21 @@ export default function App() {
   };
 
   const refreshGitDetails = async (projectPath) => {
-    setGitDetails({ status: 'Carregando...', log: '', loading: true });
-    const res = await window.projectHub.gitStatus(projectPath);
-    setGitDetails({
+    setGitDetails((prev) => ({ ...prev, status: 'Carregando...', loading: true }));
+    const [res, branchRes, diffRes] = await Promise.all([
+      window.projectHub.gitStatus(projectPath),
+      window.projectHub.gitBranches(projectPath),
+      window.projectHub.gitDiff(projectPath),
+    ]);
+    setGitDetails((prev) => ({
+      ...prev,
       status: res.status || 'Working tree limpa (sem alterações).',
       log: res.log || 'Sem commits.',
+      branches: branchRes.branches || [],
+      currentBranch: branchRes.current || '',
+      diff: diffRes.diff || '',
       loading: false,
-    });
+    }));
   };
 
   const handleGitAction = async (actionFn, successLabel) => {
@@ -486,6 +931,14 @@ export default function App() {
     }
   };
 
+  const openActivityModal = async (onlyMine = activityOnlyMine) => {
+    setShowActivityModal(true);
+    setActivityLoading(true);
+    const data = await window.projectHub.gitActivity(onlyMine);
+    setActivityData(data);
+    setActivityLoading(false);
+  };
+
   const handlePullAll = async () => {
     showToast('Fazendo Git Pull em todos os repositórios...');
     const res = await window.projectHub.gitPullAll();
@@ -527,30 +980,146 @@ export default function App() {
 
   const handleCreateProject = async (e) => {
     e.preventDefault();
-    const res = await window.projectHub.createProject(newProj);
-    if (!res.ok) {
-      showToast(res.error || 'Erro ao criar projeto');
-      return;
+    setCreatingProj(true);
+    try {
+      if (newModalMode === 'clone') {
+        showToast('Clonando repositório do GitHub...');
+        const res = await window.projectHub.cloneProject(cloneProj);
+        if (!res.ok) {
+          showToast(res.error || 'Erro ao clonar repositório');
+          return;
+        }
+        setShowNewModal(false);
+        setCloneProj({ repoUrl: '', folderName: '', openWith: 'antigravity' });
+        await loadAll();
+        showToast(`Repositório "${res.name}" clonado com sucesso!`);
+        return;
+      }
+
+      const res = await window.projectHub.createProject(newProj);
+      if (!res.ok) {
+        showToast(res.error || 'Erro ao criar projeto');
+        return;
+      }
+
+      if (newProj.publishGitHub) {
+        showToast('Criando repositório no GitHub e fazendo push...');
+        const pub = await window.projectHub.publishToGitHub({
+          projectPath: res.path,
+          repoName: res.name,
+          description: '',
+          isPrivate: newProj.isPrivate,
+        });
+        if (!pub.ok) {
+          showToast(`Projeto criado, mas erro no GitHub: ${pub.error}`);
+        } else {
+          showToast(`Projeto "${res.name}" publicado no GitHub!`);
+        }
+      } else {
+        showToast(`Projeto "${res.name}" criado!`);
+      }
+
+      setShowNewModal(false);
+      setNewProj({
+        name: '',
+        template: 'web',
+        initGit: true,
+        createReadme: true,
+        publishGitHub: false,
+        isPrivate: false,
+        openWith: 'antigravity',
+      });
+      await loadAll();
+    } finally {
+      setCreatingProj(false);
     }
-    setShowNewModal(false);
-    setNewProj({ name: '', template: 'web', initGit: true, createReadme: true, openWith: 'antigravity' });
-    await loadAll();
-    showToast(`Projeto "${res.name}" criado!`);
+  };
+
+  const handlePublishExistingToGitHub = async (project) => {
+    setGhPublishing(true);
+    showToast('Criando repositório no GitHub e enviando arquivos...');
+    try {
+      const res = await window.projectHub.publishToGitHub({
+        projectPath: project.path,
+        repoName: project.folderName,
+        description: project.description || '',
+        isPrivate: ghPublishPrivate,
+      });
+      if (!res.ok) {
+        showToast(res.error || 'Erro ao publicar no GitHub');
+      } else {
+        showToast(`Publicado no GitHub: ${res.htmlUrl}`);
+        await loadAll();
+        await refreshGitDetails(project.path);
+      }
+    } finally {
+      setGhPublishing(false);
+    }
   };
 
   const activeProjects = projects.filter((p) => !p.archived);
   const archivedCount = projects.filter((p) => p.archived).length;
   const gitCount = activeProjects.filter((p) => p.git?.isGit).length;
   const pinnedCount = activeProjects.filter((p) => p.pinned).length;
+  const dirtyReposCount = activeProjects.filter((p) => p.git?.isGit && p.git.dirtyCount > 0).length;
+  const activeServersCount = Object.values(runningMap).filter((r) => r?.running).length;
+  const totalTasksCount = activeProjects.reduce((acc, p) => acc + (p.tasks?.length || 0), 0);
+  const doneTasksCount = activeProjects.reduce(
+    (acc, p) => acc + (p.tasks || []).filter((t) => t.done).length,
+    0
+  );
+  const lastOpenedProject =
+    activeProjects.find((p) => p.id === appSettings.lastOpenedProjectId) ||
+    [...activeProjects].sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0))[0];
 
-  const shellClass = `app-shell theme-${appSettings.theme || 'dark'} ${appSettings.wallpaper ? 'has-wallpaper' : ''}`;
-  const shellStyle = appSettings.wallpaper ? { backgroundImage: `url("${appSettings.wallpaper}")` } : undefined;
+  const paletteMatches = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    const list = projects.filter((p) => !p.archived);
+    if (!q) return list.slice(0, 8);
+    return list
+      .filter(
+        (p) =>
+          p.displayName.toLowerCase().includes(q) ||
+          p.folderName.toLowerCase().includes(q) ||
+          p.tags.some((t) => t.toLowerCase().includes(q))
+      )
+      .slice(0, 8);
+  }, [projects, paletteQuery]);
+
+  const isVideoWall = isVideoUrl(appSettings.wallpaper);
+  const isGlass = appSettings.bgMaterial && appSettings.bgMaterial !== 'none' && !appSettings.wallpaper;
+
+  useEffect(() => {
+    document.body.style.background = 'transparent';
+    document.documentElement.style.background = 'transparent';
+  }, []);
+
+  const shellClass = `app-shell theme-${appSettings.theme || 'dark'} font-${appSettings.fontPreset || 'system'} ${
+    appSettings.wallpaper && !isVideoWall ? 'has-wallpaper' : ''
+  } ${isGlass ? 'has-glass' : ''}`;
+  const shellStyle = {
+    ...(appSettings.wallpaper && !isVideoWall ? { backgroundImage: `url("${appSettings.wallpaper}")` } : {}),
+    ...(appSettings.accentColor ? { '--accent': appSettings.accentColor } : {}),
+    '--wallpaper-blur': `${appSettings.wallpaperBlur ?? 8}px`,
+    '--wallpaper-overlay': `${(appSettings.wallpaperOpacity ?? 72) / 100}`,
+    '--glass-opacity': `${(appSettings.glassOpacity ?? 45) / 100}`,
+  };
 
   return (
     <div className={shellClass} style={shellStyle}>
+      {isVideoWall && (
+        <>
+          <video className="bg-video" src={appSettings.wallpaper} autoPlay loop muted playsInline />
+          <div className="bg-video-overlay" />
+        </>
+      )}
       <header className="titlebar">
         <div className="titlebar-left">
-          <span className="titlebar-dot" />
+          <img
+            src="./icon.png"
+            alt="Project Hub"
+            style={{ width: 20, height: 20, borderRadius: 5, objectFit: 'cover' }}
+          />
           <span>Project Hub</span>
         </div>
         <div
@@ -560,9 +1129,210 @@ export default function App() {
         >
           📂 {rootDir || 'Selecionar pasta...'}
         </div>
+        <div className="titlebar-utils">
+          {isGlass && (
+            <button
+              className="titlebar-util-btn"
+              onClick={() => window.projectHub.showDesktopBehind()}
+              title="Mostrar Área de Trabalho atrás (minimiza outras janelas)"
+            >
+              <Minimize2 size={14} />
+            </button>
+          )}
+          <button
+            className="titlebar-util-btn"
+            onClick={() => openActivityModal(activityOnlyMine)}
+            title="Atividade Dev (Heatmap de commits)"
+          >
+            <Activity size={14} />
+          </button>
+          <button
+            className="titlebar-util-btn"
+            onClick={() => {
+              setSnippetTargetProjId(lastOpenedProject?.id || activeProjects[0]?.id || '');
+              setShowSnippetsModal(true);
+            }}
+            title="Painel de Comandos & Snippets"
+          >
+            <Bookmark size={14} />
+          </button>
+          <button
+            className="titlebar-util-btn"
+            onClick={async () => {
+              const res = await window.projectHub.toggleWidget();
+              showToast(res.visible ? 'Widget de Desktop aberto!' : 'Widget de Desktop ocultado.');
+            }}
+            title="Abrir / Ocultar Mini-Widget de Desktop"
+          >
+            <PictureInPicture2 size={14} />
+          </button>
+          <button
+            className="titlebar-util-btn"
+            onClick={loadAll}
+            title="Recarregar pastas"
+          >
+            <RefreshCw size={14} />
+          </button>
+          <button
+            className="titlebar-util-btn"
+            onClick={() => setShowSettingsModal(true)}
+            title="Configurações"
+          >
+            <Settings size={14} />
+          </button>
+
+          <div className="win-controls">
+            <button className="win-ctrl-btn" title="Minimizar" onClick={() => window.projectHub.windowMinimize()}>
+              ─
+            </button>
+            <button className="win-ctrl-btn" title="Maximizar / Restaurar" onClick={() => window.projectHub.windowMaximize()}>
+              □
+            </button>
+            <button className="win-ctrl-btn close" title="Fechar" onClick={() => window.projectHub.windowClose()}>
+              ✕
+            </button>
+          </div>
+        </div>
       </header>
 
       <main className="main-content">
+        {!rootDir || (appSettings.workspaces || []).length === 0 ? (
+          <section className="welcome-screen">
+            <div className="welcome-badge">🚀</div>
+            <div>
+              <h1 style={{ fontSize: 30, fontWeight: 750, letterSpacing: '-0.02em' }}>
+                Bem-vindo ao Project Hub
+              </h1>
+              <p style={{ fontSize: 14.5, color: 'var(--text-muted)', marginTop: 8, maxWidth: 560 }}>
+                Nenhum workspace configurado ainda. Escolha a pasta onde ficam seus projetos para transformar seu fluxo de desenvolvimento.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ padding: '13px 26px', fontSize: 15, display: 'inline-flex', alignItems: 'center', gap: 9 }}
+              onClick={handleChangeRoot}
+            >
+              <FolderOpen size={18} /> Escolher Pasta de Projetos (Workspace)
+            </button>
+
+            <div className="welcome-features">
+              <div className="welcome-feature-card">
+                <h3>⚡ Acesso & Git em 1 clique</h3>
+                <p>
+                  Abra qualquer projeto no Antigravity, VS Code ou Terminal, veja branches, diff colorido, commit automático e clone repositórios direto daqui.
+                </p>
+              </div>
+              <div className="welcome-feature-card">
+                <h3>🖥️ Servidores & Arquivos</h3>
+                <p>
+                  Ligue servidores em segundo plano com detecção automática de <code>localhost</code>, explore arquivos com syntax highlighting e edite <code>.env</code> e <code>README.md</code>.
+                </p>
+              </div>
+              <div className="welcome-feature-card">
+                <h3>🎨 Identidade & Produtividade</h3>
+                <p>
+                  Personalize cards com banners e ícones, acompanhe tarefas em <code>.projecthub/</code>, use o <strong>Widget de Desktop</strong> e a busca global <code>Alt+Space</code>.
+                </p>
+              </div>
+            </div>
+
+            <div className="welcome-integrations">
+              <div className="setting-card">
+                <h3>GitHub (Opcional)</h3>
+                <p className="setting-hint">
+                  Conecte seu token para criar repositórios no GitHub em 1 clique sem abrir o navegador.
+                </p>
+                <div style={{ marginTop: 4 }}>
+                  {appSettings.githubUser ? (
+                    <span style={{ fontSize: 12.5, color: '#34d399', fontWeight: 600 }}>
+                      ✓ Conectado como @{appSettings.githubUser}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setSettingsTab('github');
+                        setShowSettingsModal(true);
+                      }}
+                    >
+                      <GitBranch size={13} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                      Configurar GitHub
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="setting-card">
+                <h3>Dayflow (Opcional)</h3>
+                <p className="setting-hint">
+                  Integre com o Dayflow para cronometrar sessões de foco nos projetos e sincronizar sua rotina com o celular.
+                </p>
+                <div style={{ marginTop: 4 }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {dayflowUser ? (
+                      <span style={{ fontSize: 12.5, color: '#34d399', fontWeight: 600 }}>
+                        ✓ Conectado: {dayflowUser.displayName || dayflowUser.email}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setShowDayflowModal(true)}
+                      >
+                        <Timer size={13} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                        Conectar Dayflow
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => window.projectHub.openUrl('https://daflow-dun.vercel.app')}
+                    >
+                      <ExternalLink size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                      Abrir Dayflow Web
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : (
+        <>
+        {/* Workspace Tabs Bar */}
+        <div className="workspace-bar">
+          {(appSettings.workspaces || []).map((ws) => (
+            <div
+              key={ws.id}
+              className={`workspace-tab ${ws.path === rootDir ? 'active' : ''}`}
+              title={ws.path}
+              onClick={() => handleSelectWorkspace(ws)}
+            >
+              <Folder size={13} />
+              <span>{ws.name}</span>
+              <button
+                type="button"
+                className="workspace-tab-remove"
+                title="Remover workspace salvo"
+                onClick={(e) => handleRemoveWorkspace(e, ws.id)}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="workspace-tab"
+            style={{ borderStyle: 'dashed' }}
+            title="Adicionar e salvar uma nova pasta como workspace"
+            onClick={handleChangeRoot}
+          >
+            <Plus size={13} /> Workspace
+          </button>
+        </div>
+
         <div className="hero-header">
           <div className="hero-title">
             <h1>Seus Projetos</h1>
@@ -571,23 +1341,163 @@ export default function App() {
             </p>
           </div>
 
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              className={`pill-btn ${dayflowUser ? 'active' : ''}`}
+              onClick={() => setShowDayflowModal(true)}
+              title="Abrir painel integrado do Dayflow (rotina, foco e metas)"
+              style={
+                dayflowUser
+                  ? { borderColor: 'rgba(16, 185, 129, 0.5)', background: 'rgba(16, 185, 129, 0.14)', color: '#6ee7b7' }
+                  : undefined
+              }
+            >
+              {dayflowData.activeSession ? <span className="running-dot" /> : <Timer size={15} />}
+              Dayflow
+            </button>
             {gitCount > 0 && (
               <button className="pill-btn" onClick={handlePullAll} title="Executar git pull em todos os projetos">
                 <ArrowDownToLine size={15} /> Pull Todos
               </button>
             )}
-            <button className="pill-btn" onClick={() => setShowThemeModal(true)} title="Tema e Plano de Fundo">
-              <Palette size={15} /> Tema
-            </button>
-            <button className="pill-btn" onClick={loadAll} title="Recarregar pastas">
-              <RefreshCw size={15} /> Atualizar
-            </button>
             <button className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => setShowNewModal(true)}>
               <FolderPlus size={15} /> Novo Projeto
             </button>
           </div>
         </div>
+
+        {updateInfo?.hasUpdate && (
+          <div className="dayflow-focus-bar" style={{ background: 'linear-gradient(90deg, rgba(99,102,241,0.18), rgba(236,72,153,0.16))', borderColor: 'rgba(99,102,241,0.45)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Sparkles size={16} style={{ color: '#a5b4fc' }} />
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 650 }}>
+                  Nova versão disponível: v{updateInfo.latestVersion} (atual: v{appVersion})
+                </div>
+                {updateInfo.releaseName && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{updateInfo.releaseName}</div>
+                )}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={() => window.projectHub.openUrl(updateInfo.downloadUrl || updateInfo.releaseUrl)}
+              >
+                Baixar Atualização
+              </button>
+              <button type="button" className="icon-btn" onClick={() => setUpdateInfo(null)}>
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {dayflowData.activeSession && (
+          <div className="dayflow-focus-bar" data-tick={dayflowTick}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span className="running-dot" />
+              <div>
+                <div style={{ fontSize: 11, color: '#34d399', fontWeight: 600 }}>FOCO ATIVO NO DAYFLOW</div>
+                <div style={{ fontSize: 14, fontWeight: 650 }}>{dayflowData.activeSession.title}</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span className="dayflow-timer">{formatElapsedTimer(dayflowData.activeSession.startTime)}</span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: '6px 12px', fontSize: 12, color: '#fda4af', borderColor: 'rgba(244,63,94,0.4)' }}
+                onClick={async () => {
+                  const res = await stopDayflowFocus(dayflowUser.uid);
+                  if (res) showToast(`Sessão salva no Dayflow (${Math.max(1, Math.round(res.durationSeconds / 60))} min)!`);
+                }}
+              >
+                <Square size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                Encerrar & Salvar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {appSettings.showSummary && (
+          <section className="summary-bar">
+            {dayflowUser && (
+              <div
+                className="summary-card"
+                style={{ cursor: 'pointer' }}
+                title="Abrir painel do Dayflow"
+                onClick={() => setShowDayflowModal(true)}
+              >
+                <div>
+                  <div className="summary-label">Hoje no Dayflow</div>
+                  <div className="summary-value" style={{ color: '#34d399' }}>
+                    {dayflowData.todayMinutes} min
+                    {dayflowData.streak > 0 && (
+                      <span style={{ fontSize: 12, color: '#fbbf24', marginLeft: 8 }}>🔥 {dayflowData.streak}d</span>
+                    )}
+                  </div>
+                </div>
+                <Timer size={20} style={{ color: '#34d399' }} />
+              </div>
+            )}
+            <div className="summary-card">
+              <div>
+                <div className="summary-label">Servidores Ativos</div>
+                <div className="summary-value" style={{ color: activeServersCount > 0 ? '#34d399' : undefined }}>
+                  {activeServersCount}
+                </div>
+              </div>
+              <Terminal size={20} style={{ color: 'var(--text-dim)' }} />
+            </div>
+
+            <div className="summary-card" style={{ cursor: 'pointer' }} onClick={() => setFilter('git')}>
+              <div>
+                <div className="summary-label">Git com Alterações</div>
+                <div className="summary-value" style={{ color: dirtyReposCount > 0 ? '#fbbf24' : undefined }}>
+                  {dirtyReposCount}
+                </div>
+              </div>
+              <GitBranch size={20} style={{ color: 'var(--text-dim)' }} />
+            </div>
+
+            <div className="summary-card">
+              <div>
+                <div className="summary-label">Tarefas Concluídas</div>
+                <div className="summary-value">
+                  {doneTasksCount}/{totalTasksCount}
+                </div>
+              </div>
+              <CheckSquare size={20} style={{ color: 'var(--text-dim)' }} />
+            </div>
+
+            {lastOpenedProject && (
+              <div
+                className="summary-card"
+                style={{ cursor: 'pointer' }}
+                title="Continuar último projeto acessado no Antigravity"
+                onClick={() => {
+                  trackProjectOpen(lastOpenedProject);
+                  window.projectHub.openAntigravity(lastOpenedProject.path);
+                  showToast(`Continuando ${lastOpenedProject.displayName}...`);
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="summary-label">Continuar último projeto</div>
+                  <div
+                    className="summary-value"
+                    style={{ fontSize: 14.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >
+                    {lastOpenedProject.displayName}
+                  </div>
+                </div>
+                <Sparkles size={18} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              </div>
+            )}
+          </section>
+        )}
 
         <div className="toolbar">
           <div className="search-box">
@@ -661,6 +1571,27 @@ export default function App() {
                 ))}
               </div>
             )}
+
+            <select
+              value={appSettings.sortBy || 'recent'}
+              title="Ordenar projetos"
+              onChange={(e) => updateSettings({ sortBy: e.target.value })}
+              style={{
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: '7px 10px',
+                fontSize: 12.5,
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+              }}
+            >
+              <option value="recent">Recentes</option>
+              <option value="alpha">A–Z</option>
+              <option value="mostUsed">Mais usados</option>
+              <option value="progress">Progresso (%)</option>
+              <option value="manual">Manual (Arrastar)</option>
+            </select>
           </div>
         </div>
 
@@ -737,8 +1668,8 @@ export default function App() {
                       <button className="pill-btn" onClick={() => window.projectHub.openAntigravity(project.path)}>
                         <Sparkles size={13} /> Antigravity
                       </button>
-                      <button className="pill-btn" onClick={() => window.projectHub.openTerminal(project.path, 'cmd')}>
-                        <Terminal size={13} /> CMD
+                      <button className="pill-btn" onClick={() => window.projectHub.openTerminal(project.path)}>
+                        <Terminal size={13} /> {appSettings.terminal === 'wt' ? 'WT' : appSettings.terminal === 'powershell' ? 'PS' : 'CMD'}
                       </button>
                     </div>
                   </div>
@@ -817,7 +1748,23 @@ export default function App() {
               return (
                 <article
                   key={project.id}
-                  className={`project-card ${project.banner ? 'has-banner' : ''}`}
+                  draggable={appSettings.sortBy === 'manual'}
+                  onDragStart={() => setDraggedId(project.id)}
+                  onDragOver={(e) => {
+                    if (appSettings.sortBy !== 'manual') return;
+                    e.preventDefault();
+                    if (dragOverId !== project.id) setDragOverId(project.id);
+                  }}
+                  onDrop={() => handleDropReorder(project.id)}
+                  onDragEnd={() => {
+                    setDraggedId(null);
+                    setDragOverId(null);
+                  }}
+                  className={`project-card ${project.banner ? 'has-banner' : ''} ${
+                    appSettings.sortBy === 'manual' ? 'draggable' : ''
+                  } ${draggedId === project.id ? 'dragging' : ''} ${
+                    dragOverId === project.id && draggedId !== project.id ? 'drag-over' : ''
+                  }`}
                   style={{ '--card-color': project.color }}
                 >
                   {project.banner ? (
@@ -888,6 +1835,15 @@ export default function App() {
                         <span className="running-dot" /> Rodando
                       </span>
                     )}
+                    {runningMap[project.id]?.detectedUrl && (
+                      <button
+                        className="localhost-pill"
+                        title={`Abrir ${runningMap[project.id].detectedUrl}`}
+                        onClick={() => window.projectHub.openUrl(runningMap[project.id].detectedUrl)}
+                      >
+                        <ExternalLink size={11} /> Abrir {extractPortLabel(runningMap[project.id].detectedUrl)}
+                      </button>
+                    )}
                     {project.tags.map((tag) => (
                       <span key={tag} className="tag-badge">
                         {tag}
@@ -934,6 +1890,13 @@ export default function App() {
                       <div className="git-branch">
                         <GitBranch size={14} />
                         <span>{project.git.branch}</span>
+                        {(project.git.ahead > 0 || project.git.behind > 0) && (
+                          <span className="git-sync-pill" title="Commits à frente / atrás do origin">
+                            {project.git.ahead > 0 ? `↑${project.git.ahead}` : ''}
+                            {project.git.ahead > 0 && project.git.behind > 0 ? ' ' : ''}
+                            {project.git.behind > 0 ? `↓${project.git.behind}` : ''}
+                          </span>
+                        )}
                       </div>
 
                       {project.git.dirtyCount > 0 ? (
@@ -943,6 +1906,15 @@ export default function App() {
                       )}
 
                       <div className="git-actions-mini">
+                        {project.git.remoteUrl && (
+                          <button
+                            className="icon-btn"
+                            title="Abrir repositório no GitHub"
+                            onClick={() => window.projectHub.openUrl(project.git.remoteUrl)}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        )}
                         <button
                           className="icon-btn"
                           title="Git Pull rápido"
@@ -966,142 +1938,247 @@ export default function App() {
                   )}
 
                   <div className="card-actions">
-                    <button
-                      className="action-btn primary"
-                      onClick={() => {
-                        window.projectHub.openVSCode(project.path);
-                        showToast(`Abrindo ${project.displayName} no VS Code...`);
-                      }}
-                    >
-                      <Code2 size={14} /> VS Code
-                    </button>
-                    <button
-                      className="action-btn"
-                      onClick={() => {
-                        window.projectHub.openAntigravity(project.path);
-                        showToast(`Abrindo ${project.displayName} no Antigravity...`);
-                      }}
-                    >
-                      <Sparkles size={14} /> Antigravity
-                    </button>
-                    <button
-                      className="action-btn"
-                      title="Abrir CMD nesta pasta"
-                      onClick={() => window.projectHub.openTerminal(project.path, 'cmd')}
-                    >
-                      <Terminal size={14} /> CMD
-                    </button>
-                    <button
-                      className="action-btn"
-                      title="Explorar arquivos do projeto"
-                      onClick={() => openDetails(project, 'files')}
-                    >
-                      <FolderTree size={14} /> Arquivos
-                    </button>
-                    {(getDefaultStartCommand(project) || runningMap[project.id]?.running) && (
+                    <div className="card-actions-editors">
                       <button
-                        className={`action-btn ${runningMap[project.id]?.running ? 'stop' : 'primary'}`}
-                        title={
-                          runningMap[project.id]?.running
-                            ? 'Parar servidor em execução'
-                            : `Iniciar: ${getDefaultStartCommand(project)}`
-                        }
-                        onClick={() => handleToggleServer(project)}
+                        className="action-btn primary"
+                        onClick={() => {
+                          trackProjectOpen(project);
+                          window.projectHub.openAntigravity(project.path);
+                          showToast(`Abrindo ${project.displayName} no Antigravity...`);
+                        }}
                       >
-                        {runningMap[project.id]?.running ? (
-                          <>
-                            <Square size={13} /> Parar
-                          </>
-                        ) : (
-                          <>
-                            <Play size={14} /> Start
-                          </>
-                        )}
+                        <Sparkles size={13} /> Antigravity
                       </button>
-                    )}
+                      <button
+                        className="action-btn"
+                        onClick={() => {
+                          trackProjectOpen(project);
+                          window.projectHub.openVSCode(project.path);
+                          showToast(`Abrindo ${project.displayName} no VS Code...`);
+                        }}
+                      >
+                        <Code2 size={13} /> VS Code
+                      </button>
+                    </div>
+
+                    <div className="card-actions-tools">
+                      <button
+                        className="tool-icon-btn"
+                        title={`Abrir ${appSettings.terminal === 'wt' ? 'Windows Terminal' : appSettings.terminal === 'powershell' ? 'PowerShell' : 'CMD'}`}
+                        onClick={() => window.projectHub.openTerminal(project.path)}
+                      >
+                        <Terminal size={14} />
+                      </button>
+                      <button
+                        className="tool-icon-btn"
+                        title="Explorar arquivos do projeto"
+                        onClick={() => openDetails(project, 'files')}
+                      >
+                        <FolderTree size={14} />
+                      </button>
+                      {(getDefaultStartCommand(project) || runningMap[project.id]?.running) && (
+                        <button
+                          className={`tool-icon-btn ${runningMap[project.id]?.running ? 'active-run' : ''}`}
+                          title={
+                            runningMap[project.id]?.running
+                              ? 'Parar servidor em execução'
+                              : `Iniciar: ${getDefaultStartCommand(project)}`
+                          }
+                          onClick={() => handleToggleServer(project)}
+                        >
+                          {runningMap[project.id]?.running ? <Square size={13} /> : <Play size={14} />}
+                        </button>
+                      )}
+                      {dayflowUser && (
+                        <button
+                          className={`tool-icon-btn ${
+                            dayflowData.activeSession?.title === `Projeto: ${project.displayName}` ? 'active-focus' : ''
+                          }`}
+                          title={
+                            dayflowData.activeSession?.title === `Projeto: ${project.displayName}`
+                              ? 'Parar foco no Dayflow'
+                              : 'Iniciar foco deste projeto no Dayflow'
+                          }
+                          onClick={async () => {
+                            if (dayflowData.activeSession?.title === `Projeto: ${project.displayName}`) {
+                              const res = await stopDayflowFocus(dayflowUser.uid);
+                              if (res) showToast(`Foco salvo no Dayflow (${Math.max(1, Math.round(res.durationSeconds / 60))} min)!`);
+                            } else {
+                              await startDayflowFocus(dayflowUser.uid, project.displayName, dayflowCategory);
+                              showToast(`Foco iniciado no Dayflow: ${project.displayName}`);
+                            }
+                          }}
+                        >
+                          <Timer size={14} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
             })}
           </section>
         )}
+        </>
+        )}
       </main>
 
-      {/* Modal: Novo Projeto */}
+      {/* Modal: Novo Projeto / Clonar do GitHub */}
       {showNewModal && (
         <div className="modal-backdrop" onClick={() => setShowNewModal(false)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Criar Novo Projeto</h2>
+              <h2>{newModalMode === 'clone' ? 'Clonar do GitHub' : 'Criar Novo Projeto'}</h2>
               <button className="icon-btn" onClick={() => setShowNewModal(false)}>
                 <X size={18} />
               </button>
             </div>
 
+            <div className="tabs-bar">
+              <button
+                type="button"
+                className={`tab-btn ${newModalMode === 'create' ? 'active' : ''}`}
+                onClick={() => setNewModalMode('create')}
+              >
+                <FolderPlus size={14} /> Criar do Zero
+              </button>
+              <button
+                type="button"
+                className={`tab-btn ${newModalMode === 'clone' ? 'active' : ''}`}
+                onClick={() => setNewModalMode('clone')}
+              >
+                <GitBranch size={14} /> Clonar do GitHub
+              </button>
+            </div>
+
             <form onSubmit={handleCreateProject}>
-              <div className="form-group">
-                <label>Nome da pasta do projeto</label>
-                <input
-                  type="text"
-                  required
-                  autoFocus
-                  placeholder="Ex: meu-app-incrivel"
-                  value={newProj.name}
-                  onChange={(e) => setNewProj({ ...newProj, name: e.target.value })}
-                />
-              </div>
+              {newModalMode === 'clone' ? (
+                <>
+                  <div className="form-group">
+                    <label>Link do repositório GitHub (.git ou URL)</label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      placeholder="https://github.com/usuario/repositorio.git"
+                      value={cloneProj.repoUrl}
+                      onChange={(e) => setCloneProj({ ...cloneProj, repoUrl: e.target.value })}
+                    />
+                  </div>
 
-              <div className="form-group">
-                <label>Template inicial</label>
-                <select
-                  value={newProj.template}
-                  onChange={(e) => setNewProj({ ...newProj, template: e.target.value })}
-                >
-                  {PROJECT_TEMPLATES.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div className="form-group">
+                    <label>Nome da pasta (opcional)</label>
+                    <input
+                      type="text"
+                      placeholder="Deixe vazio para usar o nome do repositório"
+                      value={cloneProj.folderName}
+                      onChange={(e) => setCloneProj({ ...cloneProj, folderName: e.target.value })}
+                    />
+                  </div>
 
-              <div className="form-group">
-                <label>Abrir após criar</label>
-                <select
-                  value={newProj.openWith}
-                  onChange={(e) => setNewProj({ ...newProj, openWith: e.target.value })}
-                >
-                  <option value="antigravity">Antigravity IDE</option>
-                  <option value="vscode">VS Code</option>
-                  <option value="none">Não abrir agora</option>
-                </select>
-              </div>
+                  <div className="form-group">
+                    <label>Abrir após clonar</label>
+                    <select
+                      value={cloneProj.openWith}
+                      onChange={(e) => setCloneProj({ ...cloneProj, openWith: e.target.value })}
+                    >
+                      <option value="antigravity">Antigravity IDE</option>
+                      <option value="vscode">VS Code</option>
+                      <option value="none">Não abrir agora</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="form-group">
+                    <label>Nome da pasta do projeto</label>
+                    <input
+                      type="text"
+                      required
+                      autoFocus
+                      placeholder="Ex: meu-app-incrivel"
+                      value={newProj.name}
+                      onChange={(e) => setNewProj({ ...newProj, name: e.target.value })}
+                    />
+                  </div>
 
-              <div className="form-group" style={{ gap: 10 }}>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={newProj.initGit}
-                    onChange={(e) => setNewProj({ ...newProj, initGit: e.target.checked })}
-                  />
-                  Inicializar repositório Git (`git init`)
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={newProj.createReadme}
-                    onChange={(e) => setNewProj({ ...newProj, createReadme: e.target.checked })}
-                  />
-                  Criar arquivo README.md inicial
-                </label>
-              </div>
+                  <div className="form-group">
+                    <label>Template inicial</label>
+                    <select
+                      value={newProj.template}
+                      onChange={(e) => setNewProj({ ...newProj, template: e.target.value })}
+                    >
+                      {PROJECT_TEMPLATES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="form-group">
+                    <label>Abrir após criar</label>
+                    <select
+                      value={newProj.openWith}
+                      onChange={(e) => setNewProj({ ...newProj, openWith: e.target.value })}
+                    >
+                      <option value="antigravity">Antigravity IDE</option>
+                      <option value="vscode">VS Code</option>
+                      <option value="none">Não abrir agora</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group" style={{ gap: 10 }}>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={newProj.initGit}
+                        onChange={(e) => setNewProj({ ...newProj, initGit: e.target.checked })}
+                      />
+                      Inicializar repositório Git (`git init`)
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={newProj.createReadme}
+                        onChange={(e) => setNewProj({ ...newProj, createReadme: e.target.checked })}
+                      />
+                      Criar arquivo README.md inicial
+                    </label>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={newProj.publishGitHub}
+                        onChange={(e) =>
+                          setNewProj({ ...newProj, publishGitHub: e.target.checked, initGit: e.target.checked ? true : newProj.initGit })
+                        }
+                      />
+                      Já criar repositório no GitHub e fazer push inicial
+                    </label>
+                    {newProj.publishGitHub && (
+                      <label className="checkbox-row" style={{ paddingLeft: 24 }}>
+                        <input
+                          type="checkbox"
+                          checked={newProj.isPrivate}
+                          onChange={(e) => setNewProj({ ...newProj, isPrivate: e.target.checked })}
+                        />
+                        Repositório privado
+                      </label>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="modal-footer">
                 <button type="button" className="btn-secondary" onClick={() => setShowNewModal(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn-primary">
-                  Criar Projeto
+                <button type="submit" className="btn-primary" disabled={creatingProj}>
+                  {creatingProj
+                    ? 'Processando...'
+                    : newModalMode === 'clone'
+                    ? 'Clonar Projeto'
+                    : 'Criar Projeto'}
                 </button>
               </div>
             </form>
@@ -1109,82 +2186,787 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: Tema e Plano de Fundo do App */}
-      {showThemeModal && (
-        <div className="modal-backdrop" onClick={() => setShowThemeModal(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+      {/* Modal: Configurações Organizadas */}
+      {showSettingsModal && (
+        <div className="modal-backdrop" onClick={() => setShowSettingsModal(false)}>
+          <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Aparência do Project Hub</h2>
-              <button className="icon-btn" onClick={() => setShowThemeModal(false)}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <Settings size={20} style={{ color: 'var(--accent)' }} />
+                <h2>Configurações do Project Hub</h2>
+              </div>
+              <button className="icon-btn" onClick={() => setShowSettingsModal(false)}>
                 <X size={18} />
               </button>
             </div>
 
-            <div className="form-group">
-              <label>Paleta do App</label>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                {APP_THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`pill-btn ${appSettings.theme === t.id ? 'active' : ''}`}
-                    style={{ justifyContent: 'flex-start' }}
-                    onClick={() => updateSettings({ theme: t.id })}
-                  >
-                    <span
-                      style={{
-                        width: 14,
-                        height: 14,
-                        borderRadius: '50%',
-                        background: t.color,
-                        border: '1px solid rgba(255,255,255,0.25)',
-                      }}
-                    />
-                    {t.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label>Plano de Fundo (Wallpaper)</label>
-              <div style={{ display: 'flex', gap: 8 }}>
+            <div className="settings-layout">
+              <nav className="settings-nav">
                 <button
                   type="button"
-                  className="btn-secondary"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                  onClick={async () => {
-                    const url = await window.projectHub.pickWallpaper();
-                    if (url) updateSettings({ wallpaper: url });
-                  }}
+                  className={`settings-nav-btn ${settingsTab === 'general' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('general')}
                 >
-                  <ImageIcon size={14} /> Escolher imagem
+                  <FolderCog size={15} /> Geral & Terminal
                 </button>
-                {appSettings.wallpaper && (
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => updateSettings({ wallpaper: '' })}
-                  >
-                    Remover wallpaper
-                  </button>
+                <button
+                  type="button"
+                  className={`settings-nav-btn ${settingsTab === 'appearance' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('appearance')}
+                >
+                  <Palette size={15} /> Aparência
+                </button>
+                <button
+                  type="button"
+                  className={`settings-nav-btn ${settingsTab === 'storage' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('storage')}
+                >
+                  <Database size={15} /> Dados & IA
+                </button>
+                <button
+                  type="button"
+                  className={`settings-nav-btn ${settingsTab === 'github' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('github')}
+                >
+                  <GitBranch size={15} /> Git & GitHub
+                </button>
+                <button
+                  type="button"
+                  className={`settings-nav-btn ${settingsTab === 'dayflow' ? 'active' : ''}`}
+                  onClick={() => setSettingsTab('dayflow')}
+                >
+                  <Timer size={15} /> Dayflow
+                </button>
+              </nav>
+
+              <div className="settings-panel">
+                {settingsTab === 'general' && (
+                  <>
+                    <div className="setting-card">
+                      <h3>Pasta Raiz de Projetos</h3>
+                      <p className="setting-hint">
+                        O Project Hub escaneia automaticamente todas as subpastas dentro deste diretório e monitora alterações em tempo real.
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                        <input
+                          type="text"
+                          readOnly
+                          value={rootDir}
+                          style={{
+                            flex: 1,
+                            background: '#0b0e14',
+                            border: '1px solid var(--border)',
+                            borderRadius: 9,
+                            padding: '8px 11px',
+                            fontSize: 12.5,
+                            color: 'var(--text-muted)',
+                          }}
+                        />
+                        <button type="button" className="btn-secondary" onClick={handleChangeRoot}>
+                          Alterar Pasta
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Terminal Padrão</h3>
+                      <p className="setting-hint">
+                        Escolha qual terminal será aberto ao clicar no botão de terminal nos cards e na lista.
+                      </p>
+                      <select
+                        value={appSettings.terminal || 'cmd'}
+                        onChange={(e) => updateSettings({ terminal: e.target.value })}
+                        style={{
+                          background: '#0b0e14',
+                          border: '1px solid var(--border)',
+                          borderRadius: 9,
+                          padding: '9px 12px',
+                          fontSize: 13,
+                        }}
+                      >
+                        <option value="cmd">Prompt de Comando (CMD)</option>
+                        <option value="powershell">PowerShell</option>
+                        <option value="wt">Windows Terminal (wt)</option>
+                      </select>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Widget de Desktop, Bandeja & Atalho Global</h3>
+                      <p className="setting-hint">
+                        Controle como o Project Hub funciona em segundo plano no Windows.
+                      </p>
+                      <label className="checkbox-row" style={{ marginTop: 4 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(appSettings.minimizeToTray)}
+                          onChange={(e) => updateSettings({ minimizeToTray: e.target.checked })}
+                        />
+                        Minimizar para a bandeja (System Tray) ao fechar a janela
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={appSettings.globalShortcutEnabled !== false}
+                          onChange={(e) => updateSettings({ globalShortcutEnabled: e.target.checked })}
+                        />
+                        Atalho global <code>Alt+Space</code> para abrir a Busca Rápida de qualquer tela
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(appSettings.widgetAlwaysOnTop)}
+                          onChange={(e) => updateSettings({ widgetAlwaysOnTop: e.target.checked })}
+                        />
+                        Manter o Mini-Widget sempre acima das outras janelas
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(appSettings.autoLaunch)}
+                          onChange={async (e) => {
+                            const res = await window.projectHub.setAutoLaunch(e.target.checked);
+                            setAppSettings((prev) => ({ ...prev, autoLaunch: res.autoLaunch }));
+                            showToast(res.autoLaunch ? 'Project Hub vai iniciar com o Windows!' : 'Inicialização automática desativada.');
+                          }}
+                        />
+                        Iniciar Project Hub automaticamente com o Windows
+                      </label>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            const res = await window.projectHub.createDesktopShortcut();
+                            showToast(res.ok ? 'Atalho criado na Área de Trabalho!' : `Erro: ${res.error}`);
+                          }}
+                        >
+                          Criar Atalho na Área de Trabalho
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Backup & Migração (Para seus 2 PCs)</h3>
+                      <p className="setting-hint">
+                        Exporte suas configurações, temas, snippets e metadados centralizados em um arquivo JSON (sem incluir seu GitHub Token por segurança).
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            const res = await window.projectHub.exportConfig();
+                            if (res.ok) showToast('Backup exportado com sucesso!');
+                          }}
+                        >
+                          Exportar JSON
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            const res = await window.projectHub.importConfig();
+                            if (res.ok) {
+                              await loadAll();
+                              showToast('Backup importado com sucesso!');
+                            } else if (res.error) {
+                              showToast(`Erro ao importar: ${res.error}`);
+                            }
+                          }}
+                        >
+                          Importar JSON
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Versão & Atualizações (GitHub Releases)</h3>
+                      <p className="setting-hint">
+                        Versão instalada: <strong>v{appVersion}</strong>. O app verifica automaticamente apenas <strong>GitHub Releases</strong> oficiais (commits de teste na main não disparam alertas).
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={checkingUpdate}
+                          onClick={async () => {
+                            setCheckingUpdate(true);
+                            const res = await window.projectHub.checkForUpdates();
+                            setCheckingUpdate(false);
+                            if (!res.ok) {
+                              showToast(`Erro ao verificar: ${res.error}`);
+                            } else if (res.hasUpdate) {
+                              setUpdateInfo(res);
+                              showToast(`Nova versão v${res.latestVersion} disponível!`);
+                            } else {
+                              showToast(res.message || `Você já está na versão mais recente (v${appVersion}).`);
+                            }
+                          }}
+                        >
+                          {checkingUpdate ? 'Verificando...' : 'Verificar Atualizações'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() =>
+                            window.projectHub.openUrl('https://github.com/LeandroBarbos-dev/ProjectHub/releases')
+                          }
+                        >
+                          Ver Releases no GitHub
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {settingsTab === 'appearance' && (
+                  <>
+                    <div className="setting-card">
+                      <h3>Paleta de Cores</h3>
+                      <p className="setting-hint">
+                        Muda o esquema de cores principal e a cor da barra de rolagem do aplicativo.
+                      </p>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
+                        {APP_THEMES.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            className={`pill-btn ${appSettings.theme === t.id ? 'active' : ''}`}
+                            style={{ justifyContent: 'flex-start' }}
+                            onClick={() => updateSettings({ theme: t.id })}
+                          >
+                            <span
+                              style={{
+                                width: 14,
+                                height: 14,
+                                borderRadius: '50%',
+                                background: t.color,
+                                border: '1px solid rgba(255,255,255,0.25)',
+                              }}
+                            />
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Cor de Destaque Global & Fonte</h3>
+                      <p className="setting-hint">
+                        Personalize a cor de destaque dos botões e a tipografia do aplicativo.
+                      </p>
+                      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+                        <div className="swatch-row">
+                          {COLOR_SWATCHES.slice(0, 6).map((c) => (
+                            <button
+                              type="button"
+                              key={c}
+                              className={`swatch-btn ${appSettings.accentColor === c ? 'selected' : ''}`}
+                              style={{ background: c, width: 22, height: 22 }}
+                              onClick={() => updateSettings({ accentColor: c })}
+                            />
+                          ))}
+                          {appSettings.accentColor && (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '4px 8px', fontSize: 11 }}
+                              onClick={() => updateSettings({ accentColor: '' })}
+                            >
+                              Padrão
+                            </button>
+                          )}
+                        </div>
+                        <select
+                          value={appSettings.fontPreset || 'system'}
+                          onChange={(e) => updateSettings({ fontPreset: e.target.value })}
+                          style={{
+                            background: '#0b0e14',
+                            border: '1px solid var(--border)',
+                            borderRadius: 8,
+                            padding: '6px 10px',
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <option value="system">Fonte: Sistema (Segoe UI)</option>
+                          <option value="modern">Fonte: Moderna (Sans)</option>
+                          <option value="mono">Fonte: Dev (Monospace)</option>
+                        </select>
+                      </div>
+                      <label className="checkbox-row" style={{ marginTop: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={appSettings.showSummary !== false}
+                          onChange={(e) => updateSettings({ showSummary: e.target.checked })}
+                        />
+                        Mostrar Painel de Resumo no topo
+                      </label>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Fundo Transparente (Ver Área de Trabalho / Rainmeter atrás)</h3>
+                      <p className="setting-hint">
+                        Deixa o fundo do Project Hub transparente (funciona no Windows 10 e 11!), mostrando seu wallpaper animado e Rainmeter atrás dos cards.
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                        {[
+                          { id: 'none', label: 'Sólido (Padrão)' },
+                          { id: 'glass', label: 'Transparente (Ver Área de Trabalho)' },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`pill-btn ${
+                              (m.id === 'none' ? (appSettings.bgMaterial || 'none') === 'none' : (appSettings.bgMaterial || 'none') !== 'none')
+                                ? 'active'
+                                : ''
+                            }`}
+                            onClick={() => updateSettings({ bgMaterial: m.id, ...(m.id !== 'none' ? { wallpaper: '' } : {}) })}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      {(appSettings.bgMaterial || 'none') !== 'none' && (
+                        <div style={{ marginTop: 8 }}>
+                          <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            Opacidade do fundo: {appSettings.glassOpacity ?? 45}% (0% = totalmente transparente)
+                            <input
+                              type="range"
+                              min={0}
+                              max={90}
+                              value={appSettings.glassOpacity ?? 45}
+                              onChange={(e) => updateSettings({ glassOpacity: Number(e.target.value) })}
+                              style={{ width: '100%' }}
+                            />
+                          </label>
+                          <div style={{ marginTop: 6 }}>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => window.projectHub.showDesktopBehind()}
+                            >
+                              Mostrar Área de Trabalho atrás (minimizar outros apps)
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Plano de Fundo (Imagem ou Vídeo sem áudio)</h3>
+                      <p className="setting-hint">
+                        Escolha uma imagem (PNG, JPG, GIF) ou vídeo (MP4, WebM, MOV — reproduzido em loop sem áudio) e ajuste o desfoque e a opacidade.
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                          onClick={async () => {
+                            const url = await window.projectHub.pickWallpaper();
+                            if (url) {
+                              const prev = (appSettings.recentWallpapers || []).filter((u) => u !== url);
+                              updateSettings({
+                                wallpaper: url,
+                                bgMaterial: 'none',
+                                recentWallpapers: [url, ...prev].slice(0, 3),
+                              });
+                            }
+                          }}
+                        >
+                          <ImageIcon size={14} /> Escolher imagem / vídeo
+                        </button>
+                        {appSettings.wallpaper && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => updateSettings({ wallpaper: '' })}
+                          >
+                            Remover wallpaper
+                          </button>
+                        )}
+                      </div>
+                      {(appSettings.recentWallpapers || []).length > 0 && (
+                        <div style={{ marginTop: 10 }}>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginBottom: 6 }}>
+                            Últimos 3 fundos usados (clique para aplicar):
+                          </div>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            {appSettings.recentWallpapers.slice(0, 3).map((wUrl) => (
+                              <button
+                                key={wUrl}
+                                type="button"
+                                title="Aplicar este fundo"
+                                onClick={() => updateSettings({ wallpaper: wUrl, bgMaterial: 'none' })}
+                                style={{
+                                  position: 'relative',
+                                  width: 84,
+                                  height: 48,
+                                  borderRadius: 8,
+                                  overflow: 'hidden',
+                                  padding: 0,
+                                  backgroundImage: isVideoUrl(wUrl) ? undefined : `url("${wUrl}")`,
+                                  backgroundSize: 'cover',
+                                  backgroundPosition: 'center',
+                                  backgroundColor: '#090c11',
+                                  border:
+                                    appSettings.wallpaper === wUrl
+                                      ? '2px solid var(--accent)'
+                                      : '1px solid var(--border-strong)',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {isVideoUrl(wUrl) && (
+                                  <>
+                                    <video
+                                      src={wUrl}
+                                      muted
+                                      style={{ width: '100%', height: '100%', objectFit: 'cover', pointerEvents: 'none' }}
+                                    />
+                                    <span
+                                      style={{
+                                        position: 'absolute',
+                                        bottom: 2,
+                                        right: 4,
+                                        fontSize: 10,
+                                        background: 'rgba(0,0,0,0.7)',
+                                        padding: '0 4px',
+                                        borderRadius: 4,
+                                      }}
+                                    >
+                                      🎬
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {appSettings.wallpaper && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
+                          <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            Desfoque: {appSettings.wallpaperBlur ?? 8}px
+                            <input
+                              type="range"
+                              min={0}
+                              max={24}
+                              value={appSettings.wallpaperBlur ?? 8}
+                              onChange={(e) => updateSettings({ wallpaperBlur: Number(e.target.value) })}
+                              style={{ width: '100%' }}
+                            />
+                          </label>
+                          <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            Opacidade: {appSettings.wallpaperOpacity ?? 72}%
+                            <input
+                              type="range"
+                              min={20}
+                              max={95}
+                              value={appSettings.wallpaperOpacity ?? 72}
+                              onChange={(e) => updateSettings({ wallpaperOpacity: Number(e.target.value) })}
+                              style={{ width: '100%' }}
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Visualização e Tamanho do Grid</h3>
+                      <p className="setting-hint">
+                        Defina se prefere ver seus projetos em Cards (P, M ou G) ou em Lista compacta expansível.
+                      </p>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className={`pill-btn ${appSettings.viewMode === 'grid' ? 'active' : ''}`}
+                          onClick={() => updateSettings({ viewMode: 'grid' })}
+                        >
+                          <LayoutGrid size={14} /> Cards (Grid)
+                        </button>
+                        <button
+                          type="button"
+                          className={`pill-btn ${appSettings.viewMode === 'list' ? 'active' : ''}`}
+                          onClick={() => updateSettings({ viewMode: 'list' })}
+                        >
+                          <List size={14} /> Lista Compacta
+                        </button>
+                        <div className="size-switcher">
+                          {[
+                            { id: 'compact', label: 'P' },
+                            { id: 'medium', label: 'M' },
+                            { id: 'large', label: 'G' },
+                          ].map((sz) => (
+                            <button
+                              type="button"
+                              key={sz.id}
+                              className={`size-btn ${(appSettings.gridSize || 'medium') === sz.id ? 'active' : ''}`}
+                              onClick={() => updateSettings({ gridSize: sz.id })}
+                            >
+                              {sz.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {settingsTab === 'storage' && (
+                  <div className="setting-card">
+                    <h3>Onde salvar dados dos projetos (Padrão)</h3>
+                    <p className="setting-hint">
+                      Escolha o comportamento padrão ao salvar identidade, tarefas, links e comandos. Você ainda pode sobrescrever isso individualmente em cada projeto (ícone de lápis).
+                    </p>
+                    <select
+                      value={appSettings.defaultStorage || 'central'}
+                      onChange={(e) => updateSettings({ defaultStorage: e.target.value })}
+                      style={{
+                        background: '#0b0e14',
+                        border: '1px solid var(--border)',
+                        borderRadius: 9,
+                        padding: '9px 12px',
+                        fontSize: 13,
+                        marginTop: 4,
+                      }}
+                    >
+                      <option value="central">Centralizado no AppData (não cria arquivos nos projetos)</option>
+                      <option value="local">Dentro de cada projeto (.projecthub/project.json + AI_GUIDE.md)</option>
+                    </select>
+                    <p className="setting-hint" style={{ marginTop: 6 }}>
+                      <strong>Modo local (`.projecthub/`):</strong> cria um JSON estruturado e um guia <code>AI_GUIDE.md</code> dentro do projeto para que IAs (Antigravity, Copilot, Cursor) consigam ler e marcar tarefas como concluídas, além de permitir sincronizar tudo entre PCs pelo Git.
+                    </p>
+                  </div>
+                )}
+
+                {settingsTab === 'github' && (
+                  <>
+                  <div className="setting-card">
+                    <h3>Padrão Automático de Mensagem de Commit</h3>
+                    <p className="setting-hint">
+                      Usado ao clicar em <strong>Gerar</strong> ou quando você faz commit sem digitar mensagem. Variáveis: <code>{'{project}'}</code>, <code>{'{branch}'}</code>, <code>{'{date}'}</code>, <code>{'{time}'}</code>, <code>{'{files}'}</code>, <code>{'{version}'}</code>.
+                    </p>
+                    <input
+                      type="text"
+                      value={appSettings.commitTemplate || COMMIT_PRESETS[0]}
+                      onChange={(e) => updateSettings({ commitTemplate: e.target.value })}
+                      style={{
+                        background: '#0b0e14',
+                        border: '1px solid var(--border)',
+                        borderRadius: 9,
+                        padding: '9px 12px',
+                        fontSize: 12.5,
+                        marginTop: 4,
+                      }}
+                    />
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {COMMIT_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="script-pill"
+                          style={{ fontSize: 11 }}
+                          onClick={() => updateSettings({ commitTemplate: preset })}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="setting-card">
+                    <h3>Integração com GitHub (Automação em 1 Clique)</h3>
+                    <p className="setting-hint">
+                      Conecte um Personal Access Token (escopo <code>repo</code>) para criar repositórios no GitHub direto pelo Project Hub sem precisar abrir o site. O token fica salvo apenas localmente neste PC.
+                    </p>
+                    {appSettings.githubUser ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 12px',
+                          borderRadius: 9,
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          fontSize: 13,
+                        }}
+                      >
+                        <span style={{ color: '#34d399', fontWeight: 600 }}>
+                          Conectado como @{appSettings.githubUser}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={() => updateSettings({ githubToken: '', githubUser: '' })}
+                        >
+                          Desconectar
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="setting-hint" style={{ color: '#fbbf24' }}>
+                        Status: Não conectado
+                      </p>
+                    )}
+
+                    <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                      <input
+                        type="password"
+                        style={{
+                          flex: 1,
+                          background: '#0b0e14',
+                          border: '1px solid var(--border)',
+                          borderRadius: 9,
+                          padding: '9px 12px',
+                          fontSize: 13,
+                        }}
+                        placeholder={appSettings.githubToken ? 'Cole um novo token para substituir...' : 'Cole seu token ghp_...'}
+                        value={ghTokenInput}
+                        onChange={(e) => setGhTokenInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={async () => {
+                          const res = await window.projectHub.verifyGitHubToken(ghTokenInput);
+                          if (!res.ok) {
+                            showToast(res.error || 'Token inválido');
+                          } else {
+                            setGhTokenInput('');
+                            await loadAll();
+                            showToast(`GitHub conectado como @${res.login}!`);
+                          }
+                        }}
+                      >
+                        Conectar
+                      </button>
+                    </div>
+
+                    <div style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        className="link-pill"
+                        onClick={() =>
+                          window.projectHub.openUrl('https://github.com/settings/tokens/new?scopes=repo&description=ProjectHub')
+                        }
+                      >
+                        <ExternalLink size={11} /> Gerar Token no GitHub (abre já configurado com escopo repo)
+                      </button>
+                    </div>
+                  </div>
+                  </>
+                )}
+
+                {settingsTab === 'dayflow' && (
+                  <div className="setting-card">
+                    <h3>Integração com o Dayflow (Firebase)</h3>
+                    <p className="setting-hint">
+                      Conecte sua conta Google do Dayflow para iniciar sessões de foco direto dos cards, sincronizar seu tempo focado em tempo real com o celular e enviar tarefas do checklist para o seu dia.
+                    </p>
+                    {dayflowUser ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 12px',
+                          borderRadius: 9,
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          fontSize: 13,
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#34d399', fontWeight: 600 }}>
+                            Conectado: {dayflowUser.displayName || dayflowUser.email}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            Hoje: {dayflowData.todayMinutes} min focados • Streak: {dayflowData.streak}d
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            await signOutDayflow();
+                            showToast('Desconectado do Dayflow.');
+                          }}
+                        >
+                          Sair
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          disabled={dayflowLoggingIn}
+                          onClick={async () => {
+                            setDayflowLoggingIn(true);
+                            try {
+                              await signInDayflowGoogle();
+                              showToast('Conectado ao Dayflow com sucesso!');
+                            } catch (err) {
+                              showToast(`Erro no popup (${err.code || err.message}). Tente "Login na mesma janela".`);
+                            } finally {
+                              setDayflowLoggingIn(false);
+                            }
+                          }}
+                        >
+                          {dayflowLoggingIn ? 'Abrindo Google...' : 'Entrar com Google (Popup)'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={dayflowLoggingIn}
+                          onClick={async () => {
+                            setDayflowLoggingIn(true);
+                            try {
+                              await signInDayflowGoogleRedirect();
+                            } catch (err) {
+                              showToast(`Erro no login: ${err.message}`);
+                              setDayflowLoggingIn(false);
+                            }
+                          }}
+                        >
+                          Login na mesma janela
+                        </button>
+                      </div>
+                    )}
+
+                    <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => window.projectHub.openUrl('https://daflow-dun.vercel.app')}
+                      >
+                        <ExternalLink size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                        Abrir Dayflow Web
+                      </button>
+                    </div>
+
+                    <div className="form-group" style={{ marginTop: 10, marginBottom: 0 }}>
+                      <label>Categoria padrão no Dayflow</label>
+                      <select
+                        value={dayflowCategory}
+                        onChange={(e) => setDayflowCategory(e.target.value)}
+                      >
+                        <option value="projetos">Projetos</option>
+                        <option value="estudos">Estudos</option>
+                        <option value="trabalho">Trabalho</option>
+                        <option value="pessoal">Pessoal</option>
+                      </select>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
 
-            <div className="form-group">
-              <label>Onde salvar dados dos projetos (Padrão do App)</label>
-              <select
-                value={appSettings.defaultStorage || 'central'}
-                onChange={(e) => updateSettings({ defaultStorage: e.target.value })}
-              >
-                <option value="central">Centralizado no AppData (não cria arquivos nos projetos)</option>
-                <option value="local">Dentro de cada projeto (.projecthub/project.json + AI_GUIDE.md)</option>
-              </select>
-            </div>
-
             <div className="modal-footer">
-              <button className="btn-primary" onClick={() => setShowThemeModal(false)}>
+              <button className="btn-primary" onClick={() => setShowSettingsModal(false)}>
                 Concluído
               </button>
             </div>
@@ -1261,20 +3043,24 @@ export default function App() {
                 <FolderTree size={15} /> Arquivos
               </button>
               <button
+                className={`tab-btn ${detailsTab === 'env' ? 'active' : ''}`}
+                onClick={() => setDetailsTab('env')}
+              >
+                <KeyRound size={15} /> .env {envExists ? `(${envRows.length})` : ''}
+              </button>
+              <button
                 className={`tab-btn ${detailsTab === 'console' ? 'active' : ''}`}
                 onClick={() => setDetailsTab('console')}
               >
                 <Terminal size={15} /> Servidor / Console
                 {runningMap[detailsProject.id]?.running && <span className="running-dot" />}
               </button>
-              {detailsProject.git?.isGit && (
-                <button
-                  className={`tab-btn ${detailsTab === 'git' ? 'active' : ''}`}
-                  onClick={() => setDetailsTab('git')}
-                >
-                  <GitBranch size={15} /> Git ({detailsProject.git.branch})
-                </button>
-              )}
+              <button
+                className={`tab-btn ${detailsTab === 'git' ? 'active' : ''}`}
+                onClick={() => setDetailsTab('git')}
+              >
+                <GitBranch size={15} /> {detailsProject.git?.isGit ? `Git (${detailsProject.git.branch})` : 'Git / GitHub'}
+              </button>
             </div>
 
             <div className="modal-body-scroll">
@@ -1329,6 +3115,24 @@ export default function App() {
                             onChange={() => handleToggleTask(task.id)}
                           />
                           <span>{task.text}</span>
+                          {dayflowUser && !task.done && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Enviar esta tarefa para o Dayflow de hoje"
+                              onClick={async () => {
+                                await sendTaskToDayflowToday(
+                                  dayflowUser.uid,
+                                  detailsProject.displayName,
+                                  task.text,
+                                  dayflowCategory
+                                );
+                                showToast('Tarefa enviada para o Dayflow de hoje!');
+                              }}
+                            >
+                              <Timer size={14} style={{ color: '#34d399' }} />
+                            </button>
+                          )}
                           <button
                             className="icon-btn"
                             title="Remover tarefa"
@@ -1399,19 +3203,117 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                {diskItems.length > 0 && (
+                  <div className="setting-card" style={{ marginTop: 14 }}>
+                    <h3 style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <HardDrive size={15} /> Espaço em Disco (Dependências)
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                      {diskItems.map((item) => (
+                        <div
+                          key={item.name}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            fontSize: 12.5,
+                            padding: '6px 10px',
+                            borderRadius: 8,
+                            background: 'rgba(255,255,255,0.03)',
+                          }}
+                        >
+                          <span>
+                            <code>{item.name}</code> — <strong>{formatBytes(item.bytes)}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: '4px 10px', fontSize: 11.5, color: '#fda4af' }}
+                            disabled={cleaningDir === item.name}
+                            onClick={() => handleCleanDeps(item.name)}
+                          >
+                            {cleaningDir === item.name ? 'Limpando...' : `Limpar ${item.name}`}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {detailsTab === 'readme' && (
-              <div className="markdown-body">
-                {readmeLoading ? (
-                  <p>Carregando README...</p>
-                ) : readmeContent ? (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{readmeContent}</ReactMarkdown>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  {editingReadme ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => {
+                          setEditingReadme(false);
+                          setReadmeDraft(readmeContent);
+                        }}
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={async () => {
+                          const res = await window.projectHub.saveReadme(detailsProject.path, readmeDraft);
+                          if (res.ok) {
+                            setReadmeContent(readmeDraft);
+                            setEditingReadme(false);
+                            await loadAll();
+                            showToast('README.md salvo!');
+                          } else {
+                            showToast(`Erro ao salvar README: ${res.error}`);
+                          }
+                        }}
+                      >
+                        Salvar README.md
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setReadmeDraft(readmeContent || `# ${detailsProject.displayName}\n\n${detailsProject.description || ''}\n`);
+                        setEditingReadme(true);
+                      }}
+                    >
+                      <Pencil size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                      {readmeContent ? 'Editar README.md' : 'Criar README.md'}
+                    </button>
+                  )}
+                </div>
+
+                {editingReadme ? (
+                  <div className="readme-split">
+                    <textarea
+                      className="readme-editor"
+                      value={readmeDraft}
+                      onChange={(e) => setReadmeDraft(e.target.value)}
+                    />
+                    <div className="markdown-body" style={{ maxHeight: 420 }}>
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{readmeDraft}</ReactMarkdown>
+                    </div>
+                  </div>
                 ) : (
-                  <p style={{ color: 'var(--text-dim)' }}>
-                    Este projeto ainda não possui um arquivo README.md.
-                  </p>
+                  <div className="markdown-body">
+                    {readmeLoading ? (
+                      <p>Carregando README...</p>
+                    ) : readmeContent ? (
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{readmeContent}</ReactMarkdown>
+                    ) : (
+                      <p style={{ color: 'var(--text-dim)' }}>
+                        Este projeto ainda não possui um arquivo README.md. Clique em "Criar README.md" acima!
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -1474,15 +3376,181 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <pre className="file-preview-box">
-                    {selectedFile ? filePreview : 'Clique em qualquer arquivo de texto/código à esquerda para ler o conteúdo aqui mesmo.'}
-                  </pre>
+                  {selectedFile ? (
+                    <pre
+                      className="file-preview-box"
+                      dangerouslySetInnerHTML={{ __html: highlightCode(filePreview, selectedFile.name) }}
+                    />
+                  ) : (
+                    <pre className="file-preview-box">
+                      Clique em qualquer arquivo de texto/código à esquerda para ler o conteúdo aqui mesmo.
+                    </pre>
+                  )}
                 </div>
+              </div>
+            )}
+
+            {detailsTab === 'env' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <p className="setting-hint">
+                    Edite as variáveis de ambiente (<code>.env</code>) do projeto. Os valores ficam ocultos por padrão.
+                  </p>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        setEnvRows((prev) => [
+                          ...prev,
+                          { id: `e-${Date.now()}`, key: '', value: '', revealed: true },
+                        ])
+                      }
+                    >
+                      + Variável
+                    </button>
+                    <button type="button" className="btn-primary" onClick={handleSaveEnv}>
+                      Salvar .env
+                    </button>
+                  </div>
+                </div>
+
+                {envRows.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--text-dim)', padding: '14px 4px' }}>
+                    {envExists ? 'Arquivo .env vazio.' : 'Nenhum arquivo .env encontrado. Clique em "+ Variável" para criar um.'}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 340, overflowY: 'auto' }}>
+                    {envRows.map((row) => (
+                      <div key={row.id} className="env-row">
+                        <input
+                          type="text"
+                          placeholder="CHAVE"
+                          value={row.key}
+                          onChange={(e) =>
+                            setEnvRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, key: e.target.value } : r))
+                            )
+                          }
+                        />
+                        <input
+                          type={row.revealed ? 'text' : 'password'}
+                          placeholder="valor"
+                          value={row.value}
+                          onChange={(e) =>
+                            setEnvRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, value: e.target.value } : r))
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={row.revealed ? 'Ocultar valor' : 'Revelar valor'}
+                          onClick={() =>
+                            setEnvRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, revealed: !r.revealed } : r))
+                            )
+                          }
+                        >
+                          {row.revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Remover variável"
+                          onClick={() => setEnvRows((prev) => prev.filter((r) => r.id !== row.id))}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
             {detailsTab === 'console' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1 }}>
+                {/* Multi-process Stack Commands */}
+                <div className="setting-card" style={{ padding: '10px 12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <h3 style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Layers size={14} /> Stack / Múltiplos Processos
+                    </h3>
+                    {(detailsProject.stackCommands || []).length > 0 && (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ padding: '4px 9px', fontSize: 11.5 }}
+                          onClick={() => handleStartAllStack(detailsProject)}
+                        >
+                          <Play size={11} /> Subir Stack
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ padding: '4px 9px', fontSize: 11.5 }}
+                          onClick={() => handleStopAllStack(detailsProject)}
+                        >
+                          <Square size={11} /> Parar Todos
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {(detailsProject.stackCommands || []).length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                      {detailsProject.stackCommands.map((sc) => {
+                        const procId = `${detailsProject.id}::${sc.id}`;
+                        const isRun = Boolean(runningMap[procId]?.running);
+                        return (
+                          <div key={sc.id} className="script-pill" style={{ paddingRight: 4 }}>
+                            <span
+                              onClick={() => {
+                                if (isRun) window.projectHub.stopProcess(procId);
+                                else window.projectHub.startProcess(procId, detailsProject.path, sc.command);
+                              }}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                            >
+                              {isRun ? <span className="running-dot" /> : <Play size={11} />}
+                              {sc.label}
+                            </span>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 18, height: 18 }}
+                              onClick={() => handleDeleteStackCommand(sc.id)}
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <form className="checklist-add" style={{ marginBottom: 0, marginTop: 6 }} onSubmit={handleAddStackCommand}>
+                    <input
+                      type="text"
+                      style={{ maxWidth: 140, padding: '6px 9px', fontSize: 12 }}
+                      placeholder="Nome (ex: Backend)"
+                      value={newStackLabel}
+                      onChange={(e) => setNewStackLabel(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      style={{ padding: '6px 9px', fontSize: 12 }}
+                      placeholder="Comando (ex: python app.py)"
+                      value={newStackCmd}
+                      onChange={(e) => setNewStackCmd(e.target.value)}
+                    />
+                    <button type="submit" className="btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }}>
+                      + Add
+                    </button>
+                  </form>
+                </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
                     type="text"
@@ -1522,6 +3590,16 @@ export default function App() {
                   >
                     <FolderOpen size={14} />
                   </button>
+                  {runningMap[detailsProject.id]?.detectedUrl && (
+                    <button
+                      type="button"
+                      className="localhost-pill"
+                      style={{ padding: '8px 12px', fontSize: 12 }}
+                      onClick={() => window.projectHub.openUrl(runningMap[detailsProject.id].detectedUrl)}
+                    >
+                      <ExternalLink size={13} /> Abrir {runningMap[detailsProject.id].detectedUrl}
+                    </button>
+                  )}
                 </div>
 
                 <pre className="console-output">
@@ -1531,8 +3609,153 @@ export default function App() {
               </div>
             )}
 
+            {detailsTab === 'git' && !detailsProject.git?.isGit && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  Este projeto ainda não possui Git configurado. Você pode criar o repositório no GitHub e subir tudo automaticamente em 1 clique!
+                </p>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ghPublishPrivate}
+                    onChange={(e) => setGhPublishPrivate(e.target.checked)}
+                  />
+                  Criar como repositório privado
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={ghPublishing}
+                    onClick={() => handlePublishExistingToGitHub(detailsProject)}
+                  >
+                    {ghPublishing ? 'Publicando no GitHub...' : 'Publicar no GitHub (init + commit + push)'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {detailsTab === 'git' && detailsProject.git?.isGit && (
               <div>
+                {!detailsProject.git.remoteUrl && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '10px 12px',
+                      marginBottom: 14,
+                      borderRadius: 10,
+                      background: 'rgba(99, 102, 241, 0.12)',
+                      border: '1px solid rgba(99, 102, 241, 0.35)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5 }}>
+                      Sem remote no GitHub ainda.
+                      <label className="checkbox-row" style={{ marginTop: 4, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={ghPublishPrivate}
+                          onChange={(e) => setGhPublishPrivate(e.target.checked)}
+                        />
+                        Privado
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={ghPublishing}
+                      onClick={() => handlePublishExistingToGitHub(detailsProject)}
+                    >
+                      {ghPublishing ? 'Publicando...' : 'Publicar no GitHub'}
+                    </button>
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
+                  <select
+                    value={gitDetails.currentBranch || detailsProject.git.branch}
+                    disabled={gitDetails.loading || gitDetails.branches.length === 0}
+                    style={{
+                      background: '#0b0e14',
+                      border: '1px solid var(--border)',
+                      borderRadius: 9,
+                      padding: '7px 10px',
+                      fontSize: 12.5,
+                    }}
+                    onChange={(e) =>
+                      handleGitAction(
+                        () => window.projectHub.gitCheckout(detailsProject.path, e.target.value),
+                        `Trocado para branch ${e.target.value}!`
+                      )
+                    }
+                  >
+                    {(gitDetails.branches.length > 0 ? gitDetails.branches : [detailsProject.git.branch]).map((b) => (
+                      <option key={b} value={b}>
+                        Branch: {b}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={gitDetails.loading}
+                    onClick={() =>
+                      handleGitAction(
+                        () => window.projectHub.gitFetch(detailsProject.path),
+                        'Git Fetch concluído!'
+                      )
+                    }
+                  >
+                    <RefreshCw size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                    Fetch
+                  </button>
+
+                  {detailsProject.git.remoteUrl && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => window.projectHub.openUrl(detailsProject.git.remoteUrl)}
+                    >
+                      <ExternalLink size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                      Abrir no GitHub
+                    </button>
+                  )}
+
+                  {gitDetails.diff && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setGitDetails((prev) => ({ ...prev, showDiff: !prev.showDiff }))}
+                    >
+                      {gitDetails.showDiff ? 'Ocultar Diff' : 'Ver Diff'}
+                    </button>
+                  )}
+                </div>
+
+                {gitDetails.showDiff && gitDetails.diff && (
+                  <div className="form-group">
+                    <label>Alterações (git diff)</label>
+                    <div className="diff-box">
+                      {gitDetails.diff.split('\n').map((line, i) => {
+                        const cls = line.startsWith('+') && !line.startsWith('+++')
+                          ? 'diff-line-add'
+                          : line.startsWith('-') && !line.startsWith('---')
+                          ? 'diff-line-del'
+                          : line.startsWith('@@')
+                          ? 'diff-line-hunk'
+                          : '';
+                        return (
+                          <div key={i} className={cls}>
+                            {line || ' '}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="form-group">
                   <label>Status atual</label>
                   <pre className="git-output">{gitDetails.status}</pre>
@@ -1544,26 +3767,67 @@ export default function App() {
                 </div>
 
                 <div className="form-group">
-                  <label>Commit rápido (git add . + commit)</label>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <label>Commit rápido (git add . + commit — deixe vazio para usar o padrão automático)</label>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <input
                       type="text"
-                      style={{ flex: 1 }}
-                      placeholder="Mensagem do commit..."
+                      style={{ flex: 1, minWidth: 200 }}
+                      placeholder={buildDefaultCommitMessage(appSettings.commitTemplate, detailsProject)}
                       value={commitMsg}
                       onChange={(e) => setCommitMsg(e.target.value)}
                     />
                     <button
-                      className="btn-primary"
-                      disabled={!commitMsg.trim() || gitDetails.loading}
+                      type="button"
+                      className="btn-secondary"
+                      title="Preencher com mensagem padrão configurada"
                       onClick={() =>
-                        handleGitAction(
-                          () => window.projectHub.gitCommitAll(detailsProject.path, commitMsg.trim()),
-                          'Commit realizado!'
-                        )
+                        setCommitMsg(buildDefaultCommitMessage(appSettings.commitTemplate, detailsProject))
                       }
                     >
+                      <Sparkles size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                      Gerar
+                    </button>
+                    <button
+                      className="btn-primary"
+                      disabled={gitDetails.loading}
+                      onClick={() => {
+                        const finalMsg =
+                          commitMsg.trim() || buildDefaultCommitMessage(appSettings.commitTemplate, detailsProject);
+                        handleGitAction(
+                          () => window.projectHub.gitCommitAll(detailsProject.path, finalMsg),
+                          `Commit: "${finalMsg}"`
+                        );
+                        setCommitMsg('');
+                      }}
+                    >
                       Commit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={gitDetails.loading}
+                      style={{ background: '#10b981' }}
+                      title="Faz git add ., commit com a mensagem (ou padrão) e push em 1 clique"
+                      onClick={async () => {
+                        const finalMsg =
+                          commitMsg.trim() || buildDefaultCommitMessage(appSettings.commitTemplate, detailsProject);
+                        setGitDetails((prev) => ({ ...prev, loading: true }));
+                        const cRes = await window.projectHub.gitCommitAll(detailsProject.path, finalMsg);
+                        if (!cRes.ok) {
+                          showToast(`Erro no commit: ${cRes.output}`);
+                          await refreshGitDetails(detailsProject.path);
+                          return;
+                        }
+                        const pRes = await window.projectHub.gitPush(detailsProject.path);
+                        showToast(
+                          pRes.ok ? `Commit + Push concluído ("${finalMsg}")!` : `Commit feito, mas erro no Push: ${pRes.output}`
+                        );
+                        setCommitMsg('');
+                        await refreshGitDetails(detailsProject.path);
+                        await loadAll();
+                      }}
+                    >
+                      Commit + Push
                     </button>
                   </div>
                 </div>
@@ -1798,6 +4062,767 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Dayflow Hub Integrado */}
+      {showDayflowModal && (
+        <div className="modal-backdrop" onClick={() => setShowDayflowModal(false)}>
+          <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Timer size={20} style={{ color: '#34d399' }} />
+                <div>
+                  <h2>Dayflow Integrado</h2>
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)' }}>
+                    {dayflowUser
+                      ? `Conectado como ${dayflowUser.displayName || dayflowUser.email}`
+                      : 'Rotinas flexíveis, blocos de tempo e metas sincronizadas'}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                  onClick={() => window.projectHub.openUrl('https://daflow-dun.vercel.app')}
+                >
+                  <ExternalLink size={13} /> Abrir Dayflow Web
+                </button>
+                <button className="icon-btn" onClick={() => setShowDayflowModal(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {!dayflowUser ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div className="setting-card">
+                  <h3>O que é o Dayflow?</h3>
+                  <p className="setting-hint">
+                    O <strong>Dayflow</strong> é o seu gerenciador de rotinas flexíveis, blocos de tempo reais, metas/sprints e streak diário — sincronizado em tempo real entre PC e celular via Firebase.
+                  </p>
+                </div>
+
+                <div className="setting-card">
+                  <h3>Como funciona a integração com o Project Hub?</h3>
+                  <ul style={{ paddingLeft: 18, fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                    <li>
+                      <strong>Foco em 1 clique:</strong> cada card de projeto ganha um botão <code>Focar</code> que inicia um cronômetro real salvo direto no seu Dayflow.
+                    </li>
+                    <li>
+                      <strong>Checklist → Rotina de Hoje:</strong> envie qualquer tarefa pendente de um projeto direto para os blocos do seu dia no Dayflow.
+                    </li>
+                    <li>
+                      <strong>Painel completo aqui dentro:</strong> acompanhe seus blocos de hoje, registros de tempo, metas e streak sem precisar sair do Hub.
+                    </li>
+                  </ul>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={dayflowLoggingIn}
+                    onClick={async () => {
+                      setDayflowLoggingIn(true);
+                      try {
+                        await signInDayflowGoogle();
+                        showToast('Conectado ao Dayflow com sucesso!');
+                      } catch (err) {
+                        showToast(`Erro no popup (${err.code || err.message}). Tente "Login na mesma janela".`);
+                      } finally {
+                        setDayflowLoggingIn(false);
+                      }
+                    }}
+                  >
+                    {dayflowLoggingIn ? 'Abrindo Google...' : 'Conectar com Google (Popup)'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={dayflowLoggingIn}
+                    onClick={async () => {
+                      setDayflowLoggingIn(true);
+                      try {
+                        await signInDayflowGoogleRedirect();
+                      } catch (err) {
+                        showToast(`Erro no login: ${err.message}`);
+                        setDayflowLoggingIn(false);
+                      }
+                    }}
+                  >
+                    Login na mesma janela
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="summary-bar" style={{ marginBottom: 14 }}>
+                  <div className="summary-card">
+                    <div>
+                      <div className="summary-label">Focado Hoje</div>
+                      <div className="summary-value" style={{ color: '#34d399' }}>
+                        {dayflowData.todayMinutes} min
+                      </div>
+                    </div>
+                    <Timer size={18} style={{ color: '#34d399' }} />
+                  </div>
+                  <div className="summary-card">
+                    <div>
+                      <div className="summary-label">Blocos de Hoje</div>
+                      <div className="summary-value">
+                        {dayflowData.dayBlocks.filter((b) => b.status === 'done').length}/{dayflowData.dayBlocks.length}
+                      </div>
+                    </div>
+                    <CheckSquare size={18} style={{ color: 'var(--accent)' }} />
+                  </div>
+                  <div className="summary-card">
+                    <div>
+                      <div className="summary-label">Streak</div>
+                      <div className="summary-value" style={{ color: '#fbbf24' }}>
+                        🔥 {dayflowData.streak}d
+                      </div>
+                    </div>
+                    <Sparkles size={18} style={{ color: '#fbbf24' }} />
+                  </div>
+                </div>
+
+                <div className="tabs-bar">
+                  <button
+                    type="button"
+                    className={`tab-btn ${dayflowTab === 'today' ? 'active' : ''}`}
+                    onClick={() => setDayflowTab('today')}
+                  >
+                    <CheckSquare size={14} /> Hoje ({dayflowData.dayBlocks.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dayflowTab === 'logs' ? 'active' : ''}`}
+                    onClick={() => setDayflowTab('logs')}
+                  >
+                    <Timer size={14} /> Registros ({dayflowData.todayLogs.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`tab-btn ${dayflowTab === 'goals' ? 'active' : ''}`}
+                    onClick={() => setDayflowTab('goals')}
+                  >
+                    <Sparkles size={14} /> Metas & Conta ({dayflowData.goals.length})
+                  </button>
+                </div>
+
+                {dayflowTab === 'today' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <form
+                      className="checklist-add"
+                      style={{ marginBottom: 4 }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!newDayflowBlockTitle.trim()) return;
+                        await addQuickDayflowBlock(dayflowUser.uid, newDayflowBlockTitle, dayflowCategory, 30);
+                        setNewDayflowBlockTitle('');
+                        showToast('Bloco adicionado ao seu dia no Dayflow!');
+                      }}
+                    >
+                      <input
+                        type="text"
+                        placeholder="Adicionar bloco rápido para hoje no Dayflow..."
+                        value={newDayflowBlockTitle}
+                        onChange={(e) => setNewDayflowBlockTitle(e.target.value)}
+                      />
+                      <button type="submit" className="btn-primary">
+                        + Bloco
+                      </button>
+                    </form>
+
+                    <div className="checklist-list" style={{ maxHeight: 300 }}>
+                      {dayflowData.dayBlocks.length === 0 ? (
+                        <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-dim)' }}>
+                          Nenhum bloco cadastrado para hoje no Dayflow.
+                        </div>
+                      ) : (
+                        dayflowData.dayBlocks.map((blk) => {
+                          const isDone = blk.status === 'done';
+                          const isActive = dayflowData.activeSession?.blockId === blk.id;
+                          return (
+                            <div key={blk.id} className={`checklist-item ${isDone ? 'done' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={isDone}
+                                onChange={() => toggleDayflowBlockDone(dayflowUser.uid, blk.id)}
+                              />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div>{blk.title}</div>
+                                <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                                  {blk.category} • {blk.plannedMinutes || 0} min
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="pill-btn"
+                                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                                onClick={async () => {
+                                  if (isActive) {
+                                    await stopDayflowFocus(dayflowUser.uid);
+                                    showToast('Sessão encerrada e salva no Dayflow!');
+                                  } else {
+                                    await startDayflowFocus(dayflowUser.uid, blk.title, blk.category || dayflowCategory, blk.id);
+                                    showToast(`Focando em: ${blk.title}`);
+                                  }
+                                }}
+                              >
+                                {isActive ? <Square size={11} /> : <Play size={11} />}
+                                {isActive ? 'Parar' : 'Focar'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {dayflowTab === 'logs' && (
+                  <div className="checklist-list" style={{ maxHeight: 320 }}>
+                    {dayflowData.todayLogs.length === 0 ? (
+                      <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-dim)' }}>
+                        Nenhum registro de foco concluído hoje ainda.
+                      </div>
+                    ) : (
+                      dayflowData.todayLogs.map((lg) => (
+                        <div key={lg.id} className="checklist-item">
+                          <Timer size={14} style={{ color: '#34d399', flexShrink: 0 }} />
+                          <div style={{ flex: 1 }}>
+                            <div>{lg.title}</div>
+                            <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                              {lg.category} •{' '}
+                              {lg.startTime
+                                ? new Date(lg.startTime).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                                : ''}
+                            </div>
+                          </div>
+                          <strong style={{ fontSize: 12.5, color: '#34d399' }}>
+                            {Math.max(1, Math.round((lg.durationSeconds || 0) / 60))} min
+                          </strong>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {dayflowTab === 'goals' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div className="checklist-list" style={{ maxHeight: 200 }}>
+                      {dayflowData.goals.length === 0 ? (
+                        <div style={{ padding: 10, fontSize: 12.5, color: 'var(--text-dim)' }}>
+                          Nenhuma meta cadastrada no Dayflow ainda.
+                        </div>
+                      ) : (
+                        dayflowData.goals.map((g) => (
+                          <div key={g.id} className="checklist-item">
+                            <Sparkles size={14} style={{ color: '#fbbf24', flexShrink: 0 }} />
+                            <div style={{ flex: 1 }}>
+                              <div>{g.title || g.name || 'Meta'}</div>
+                              {g.targetDate && (
+                                <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>Prazo: {g.targetDate}</div>
+                              )}
+                            </div>
+                            <span className="tag-badge">{g.status || 'ativa'}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="setting-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                          <span>Categoria padrão:</span>
+                          <select
+                            value={dayflowCategory}
+                            onChange={(e) => setDayflowCategory(e.target.value)}
+                            style={{
+                              background: '#0b0e14',
+                              border: '1px solid var(--border)',
+                              borderRadius: 8,
+                              padding: '5px 9px',
+                              fontSize: 12,
+                            }}
+                          >
+                            <option value="projetos">Projetos</option>
+                            <option value="estudos">Estudos</option>
+                            <option value="trabalho">Trabalho</option>
+                            <option value="pessoal">Pessoal</option>
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            await signOutDayflow();
+                            showToast('Desconectado do Dayflow.');
+                          }}
+                        >
+                          Sair da conta
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Atividade Dev (Heatmap) */}
+      {showActivityModal && (() => {
+        const cells = [];
+        const today = new Date();
+        for (let i = 111; i >= 0; i -= 1) {
+          const d = new Date(today);
+          d.setDate(today.getDate() - i);
+          const iso = d.toISOString().slice(0, 10);
+          const count = activityData?.days?.[iso] || 0;
+          const lvl = count === 0 ? 0 : count === 1 ? 1 : count <= 3 ? 2 : count <= 6 ? 3 : 4;
+          cells.push({
+            iso,
+            label: `${d.toLocaleDateString('pt-BR')}: ${count} ${count === 1 ? 'commit' : 'commits'}`,
+            lvl,
+          });
+        }
+        const maxProjCommits = activityData?.byProject?.[0]?.commits || 1;
+
+        return (
+          <div className="modal-backdrop" onClick={() => setShowActivityModal(false)}>
+            <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                  <Activity size={19} style={{ color: 'var(--accent)' }} />
+                  <div>
+                    <h2>Atividade Dev (Últimas 16 semanas)</h2>
+                    {activityData?.onlyMine && activityData?.authorLabel && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                        Filtrando apenas seus commits ({activityData.authorLabel})
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`pill-btn ${activityOnlyMine ? 'active' : ''}`}
+                    style={{ padding: '5px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      const next = !activityOnlyMine;
+                      setActivityOnlyMine(next);
+                      openActivityModal(next);
+                    }}
+                  >
+                    {activityOnlyMine ? 'Só meus commits' : 'Todos do time'}
+                  </button>
+                  <button className="icon-btn" onClick={() => setShowActivityModal(false)}>
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {activityLoading || !activityData ? (
+                <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
+                  Analisando histórico Git dos seus projetos...
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  <div className="summary-bar" style={{ marginBottom: 0 }}>
+                    <div className="summary-card">
+                      <div>
+                        <div className="summary-label">Total de Commits</div>
+                        <div className="summary-value">{activityData.totalCommits}</div>
+                      </div>
+                      <GitCommitHorizontal size={20} style={{ color: 'var(--accent)' }} />
+                    </div>
+                    <div className="summary-card">
+                      <div>
+                        <div className="summary-label">Dias Ativos</div>
+                        <div className="summary-value">{activityData.activeDays}</div>
+                      </div>
+                      <Activity size={20} style={{ color: '#34d399' }} />
+                    </div>
+                    <div className="summary-card">
+                      <div>
+                        <div className="summary-label">
+                          Streak Atual {activityData.freezeUsed ? '• ❄️ 1 dia protegido' : ''}
+                        </div>
+                        <div className="summary-value">
+                          {activityData.streak}d {activityData.freezeUsed ? '❄️' : ''}
+                        </div>
+                      </div>
+                      <Sparkles size={20} style={{ color: '#fbbf24' }} />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 8 }}>
+                      Heatmap de Commits (passe o mouse nos quadradinhos)
+                    </div>
+                    <div className="heatmap-wrap">
+                      <div className="heatmap-grid">
+                        {cells.map((c) => (
+                          <div key={c.iso} className={`heatmap-cell lvl-${c.lvl}`} title={c.label} />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {activityData.byProject.length > 0 && (
+                    <div className="setting-card">
+                      <h3>Projetos mais ativos no período</h3>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 4 }}>
+                        {activityData.byProject.map((bp) => (
+                          <div key={bp.id} className="activity-bar-row">
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+                              <span>{bp.name}</span>
+                              <strong style={{ color: 'var(--text-muted)' }}>{bp.commits} commits</strong>
+                            </div>
+                            <div className="progress-track">
+                              <div
+                                className="progress-fill"
+                                style={{
+                                  width: `${Math.round((bp.commits / maxProjCommits) * 100)}%`,
+                                  background: bp.color,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Modal: Painel de Snippets & Comandos Rápidos */}
+      {showSnippetsModal && (() => {
+        const snippets = appSettings.snippets || DEFAULT_SNIPPETS;
+        const categories = ['Todos', ...new Set(snippets.map((s) => s.category))];
+        const q = snippetSearch.trim().toLowerCase();
+        const visibleSnippets = snippets.filter((s) => {
+          if (snippetFilter !== 'Todos' && s.category !== snippetFilter) return false;
+          if (!q) return true;
+          return s.title.toLowerCase().includes(q) || s.command.toLowerCase().includes(q);
+        });
+        const targetProj = activeProjects.find((p) => p.id === snippetTargetProjId);
+
+        const saveSnippets = (next) => updateSettings({ snippets: next });
+
+        return (
+          <div className="modal-backdrop" onClick={() => setShowSnippetsModal(false)}>
+            <div className="modal-box wide" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                  <Bookmark size={19} style={{ color: 'var(--accent)' }} />
+                  <h2>Comandos Rápidos</h2>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`pill-btn ${showAddSnippet ? 'active' : ''}`}
+                    style={{ padding: '5px 10px', fontSize: 12 }}
+                    onClick={() => setShowAddSnippet((v) => !v)}
+                  >
+                    <Plus size={13} /> Novo
+                  </button>
+                  <button className="icon-btn" onClick={() => setShowSnippetsModal(false)}>
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              {showAddSnippet && (
+                <form
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '100px 1fr 1fr auto',
+                    gap: 8,
+                    padding: 10,
+                    marginBottom: 12,
+                    borderRadius: 10,
+                    background: 'rgba(99, 102, 241, 0.08)',
+                    border: '1px solid rgba(99, 102, 241, 0.25)',
+                  }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!newSnippet.title.trim() || !newSnippet.command.trim()) return;
+                    saveSnippets([
+                      {
+                        id: `sn-${Date.now()}`,
+                        category: newSnippet.category.trim() || 'Outros',
+                        title: newSnippet.title.trim(),
+                        command: newSnippet.command.trim(),
+                      },
+                      ...snippets,
+                    ]);
+                    setNewSnippet({ title: '', category: newSnippet.category, command: '' });
+                    setShowAddSnippet(false);
+                    showToast('Comando salvo!');
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Categoria"
+                    value={newSnippet.category}
+                    onChange={(e) => setNewSnippet({ ...newSnippet, category: e.target.value })}
+                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Descrição (ex: Ver status)"
+                    value={newSnippet.title}
+                    onChange={(e) => setNewSnippet({ ...newSnippet, title: e.target.value })}
+                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Comando (ex: git status)"
+                    value={newSnippet.command}
+                    onChange={(e) => setNewSnippet({ ...newSnippet, command: e.target.value })}
+                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12, fontFamily: 'Consolas, monospace' }}
+                  />
+                  <button type="submit" className="btn-primary" style={{ padding: '7px 12px', fontSize: 12 }}>
+                    Salvar
+                  </button>
+                </form>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                <div className="search-box" style={{ minWidth: 0 }}>
+                  <Search size={14} />
+                  <input
+                    type="text"
+                    placeholder="Buscar comando (ex: pull, branch, venv, deploy)..."
+                    value={snippetSearch}
+                    onChange={(e) => setSnippetSearch(e.target.value)}
+                    style={{ padding: '7px 12px 7px 34px', fontSize: 12.5 }}
+                  />
+                </div>
+                <select
+                  value={snippetTargetProjId}
+                  title="Projeto alvo ao clicar em Rodar"
+                  onChange={(e) => setSnippetTargetProjId(e.target.value)}
+                  style={{
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 9,
+                    padding: '7px 10px',
+                    fontSize: 12,
+                    maxWidth: 180,
+                  }}
+                >
+                  {activeProjects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Rodar em: {p.displayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                {categories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`pill-btn ${snippetFilter === cat ? 'active' : ''}`}
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => setSnippetFilter(cat)}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 360, overflowY: 'auto' }}>
+                {visibleSnippets.map((sn) => (
+                  <div key={sn.id} className="snippet-row">
+                    <div className="snippet-main">
+                      <div className="snippet-title-line">
+                        <span className="tag-badge" style={{ padding: '1px 6px', fontSize: 10.5 }}>
+                          {sn.category}
+                        </span>
+                        <span>{sn.title}</span>
+                      </div>
+                      <div className="snippet-code-inline" title={sn.command}>
+                        {sn.command}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="tool-icon-btn"
+                        title="Copiar comando"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(sn.command);
+                          showToast('Comando copiado!');
+                        }}
+                      >
+                        <Copy size={13} />
+                      </button>
+                      {targetProj && (
+                        <button
+                          type="button"
+                          className="tool-icon-btn"
+                          title={`Rodar em ${targetProj.displayName}`}
+                          onClick={() => {
+                            window.projectHub.runProjectCommand(targetProj.path, sn.command);
+                            showToast(`Rodando em ${targetProj.displayName}...`);
+                          }}
+                        >
+                          <Play size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 28, height: 28 }}
+                        title="Remover comando"
+                        onClick={() => saveSnippets(snippets.filter((x) => x.id !== sn.id))}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {appSettings.snippets && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '5px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      updateSettings({ snippets: null });
+                      showToast('Lista padrão de comandos restaurada!');
+                    }}
+                  >
+                    Restaurar padrões
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Command Palette (Ctrl+K) */}
+      {showPalette && (
+        <div className="modal-backdrop" onClick={() => setShowPalette(false)}>
+          <div className="palette-box" onClick={(e) => e.stopPropagation()}>
+            <div className="palette-input-row">
+              <Search size={18} style={{ color: 'var(--accent)' }} />
+              <input
+                type="text"
+                autoFocus
+                placeholder="Ir para projeto... (Enter: Antigravity | Shift+Enter: VS Code)"
+                value={paletteQuery}
+                onChange={(e) => {
+                  setPaletteQuery(e.target.value);
+                  setPaletteIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setPaletteIndex((i) => Math.min(i + 1, Math.max(paletteMatches.length - 1, 0)));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setPaletteIndex((i) => Math.max(i - 1, 0));
+                  } else if (e.key === 'Enter' && paletteMatches[paletteIndex]) {
+                    e.preventDefault();
+                    const p = paletteMatches[paletteIndex];
+                    if (e.shiftKey) window.projectHub.openVSCode(p.path);
+                    else window.projectHub.openAntigravity(p.path);
+                    setShowPalette(false);
+                  }
+                }}
+              />
+              <button className="icon-btn" onClick={() => setShowPalette(false)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="palette-results">
+              {paletteMatches.length === 0 ? (
+                <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-dim)' }}>
+                  Nenhum projeto encontrado.
+                </div>
+              ) : (
+                paletteMatches.map((p, idx) => (
+                  <div
+                    key={p.id}
+                    className={`palette-item ${idx === paletteIndex ? 'selected' : ''}`}
+                    onMouseEnter={() => setPaletteIndex(idx)}
+                    onClick={() => {
+                      window.projectHub.openAntigravity(p.path);
+                      setShowPalette(false);
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div className="project-row-icon" style={{ '--card-color': p.color, width: 30, height: 30, fontSize: 16 }}>
+                        <ProjectIcon icon={p.icon} alt={p.displayName} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{p.displayName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>{p.folderName}</div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 5 }} onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => {
+                          window.projectHub.openVSCode(p.path);
+                          setShowPalette(false);
+                        }}
+                      >
+                        VS Code
+                      </button>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => {
+                          window.projectHub.openTerminal(p.path);
+                          setShowPalette(false);
+                        }}
+                      >
+                        Terminal
+                      </button>
+                      <button
+                        className="pill-btn"
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => {
+                          setShowPalette(false);
+                          openDetails(p, 'overview');
+                        }}
+                      >
+                        Detalhes
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="palette-hint">
+              <span>↑↓ navegar • Enter abrir no Antigravity • Shift+Enter abrir no VS Code</span>
+              <span>ESC fechar</span>
+            </div>
           </div>
         </div>
       )}

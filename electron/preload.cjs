@@ -5,6 +5,13 @@ contextBridge.exposeInMainWorld('projectHub', {
   saveProjectMeta: (projectId, meta) => ipcRenderer.invoke('projects:saveMeta', projectId, meta),
   setGitIgnore: (projectPath, ignore) => ipcRenderer.invoke('projects:setGitIgnore', projectPath, ignore),
   readReadme: (projectPath) => ipcRenderer.invoke('projects:readReadme', projectPath),
+  saveReadme: (projectPath, content) => ipcRenderer.invoke('projects:saveReadme', projectPath, content),
+  exportConfig: () => ipcRenderer.invoke('settings:export'),
+  importConfig: () => ipcRenderer.invoke('settings:import'),
+  setAutoLaunch: (enabled) => ipcRenderer.invoke('settings:setAutoLaunch', enabled),
+  createDesktopShortcut: () => ipcRenderer.invoke('app:createDesktopShortcut'),
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  checkForUpdates: () => ipcRenderer.invoke('app:checkUpdates'),
   pickBannerImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickBanner', projectId, storageMode),
   pickIconImage: (projectId, storageMode) => ipcRenderer.invoke('projects:pickIcon', projectId, storageMode),
   onProjectsChanged: (cb) => {
@@ -14,8 +21,15 @@ contextBridge.exposeInMainWorld('projectHub', {
   },
   listFiles: (dirPath) => ipcRenderer.invoke('projects:listFiles', dirPath),
   readFilePreview: (filePath) => ipcRenderer.invoke('projects:readFilePreview', filePath),
+  readEnvFile: (projectPath) => ipcRenderer.invoke('projects:readEnv', projectPath),
+  saveEnvFile: (projectPath, content) => ipcRenderer.invoke('projects:saveEnv', projectPath, content),
+  getDiskInfo: (projectPath) => ipcRenderer.invoke('projects:getDiskInfo', projectPath),
+  cleanDepsDir: (projectPath, dirName) => ipcRenderer.invoke('projects:cleanDeps', projectPath, dirName),
   openFileExternal: (filePath) => ipcRenderer.invoke('actions:openExplorer', filePath),
   createProject: (payload) => ipcRenderer.invoke('projects:create', payload),
+  cloneProject: (payload) => ipcRenderer.invoke('projects:clone', payload),
+  publishToGitHub: (payload) => ipcRenderer.invoke('github:publish', payload),
+  verifyGitHubToken: (token) => ipcRenderer.invoke('github:verifyToken', token),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   pickRootFolder: () => ipcRenderer.invoke('settings:pickFolder'),
@@ -42,9 +56,28 @@ contextBridge.exposeInMainWorld('projectHub', {
     return () => ipcRenderer.removeListener('runner:status', handler);
   },
 
+  toggleWidget: () => ipcRenderer.invoke('widget:toggle'),
+  getWidgetState: () => ipcRenderer.invoke('widget:state'),
+  setWidgetAlwaysOnTop: (val) => ipcRenderer.invoke('widget:setAlwaysOnTop', val),
+  focusMainWindow: () => ipcRenderer.invoke('window:focusMain'),
+  showDesktopBehind: () => ipcRenderer.invoke('window:showDesktopBehind'),
+  windowMinimize: () => ipcRenderer.invoke('window:minimize'),
+  windowMaximize: () => ipcRenderer.invoke('window:maximize'),
+  windowClose: () => ipcRenderer.invoke('window:close'),
+  onOpenPalette: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('ui:openPalette', handler);
+    return () => ipcRenderer.removeListener('ui:openPalette', handler);
+  },
+
   gitStatus: (projectPath) => ipcRenderer.invoke('git:status', projectPath),
+  gitBranches: (projectPath) => ipcRenderer.invoke('git:branches', projectPath),
+  gitCheckout: (projectPath, branch) => ipcRenderer.invoke('git:checkout', projectPath, branch),
+  gitDiff: (projectPath) => ipcRenderer.invoke('git:diff', projectPath),
+  gitFetch: (projectPath) => ipcRenderer.invoke('git:fetch', projectPath),
   gitPull: (projectPath) => ipcRenderer.invoke('git:pull', projectPath),
   gitPullAll: () => ipcRenderer.invoke('git:pullAll'),
+  gitActivity: (onlyMine) => ipcRenderer.invoke('git:activity', onlyMine),
   gitPush: (projectPath) => ipcRenderer.invoke('git:push', projectPath),
   gitCommitAll: (projectPath, message) => ipcRenderer.invoke('git:commitAll', projectPath, message),
 });

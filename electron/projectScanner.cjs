@@ -41,16 +41,29 @@ async function runGit(cwd, args) {
   }
 }
 
+function normalizeGitRemoteToWebUrl(remoteUrl) {
+  if (!remoteUrl) return null;
+  let url = remoteUrl.trim();
+  if (url.startsWith('git@')) {
+    url = url.replace(/^git@([^:]+):/, 'https://$1/');
+  }
+  url = url.replace(/\.git$/i, '');
+  if (/^https?:\/\//i.test(url)) return url;
+  return null;
+}
+
 async function detectGitInfo(projectPath) {
   const gitDir = path.join(projectPath, '.git');
   if (!fs.existsSync(gitDir)) {
     return { isGit: false };
   }
 
-  const [branch, statusRaw, lastCommitRaw] = await Promise.all([
+  const [branch, statusRaw, lastCommitRaw, remoteRaw, aheadBehindRaw] = await Promise.all([
     runGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
     runGit(projectPath, ['status', '--porcelain']),
     runGit(projectPath, ['log', '-1', '--format=%h|%s|%cr']),
+    runGit(projectPath, ['remote', 'get-url', 'origin']),
+    runGit(projectPath, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']),
   ]);
 
   const dirtyLines = statusRaw ? statusRaw.split(/\r?\n/).filter(Boolean) : [];
@@ -60,10 +73,21 @@ async function detectGitInfo(projectPath) {
     lastCommit = { hash, message, timeAgo };
   }
 
+  let ahead = 0;
+  let behind = 0;
+  if (aheadBehindRaw) {
+    const parts = aheadBehindRaw.trim().split(/\s+/);
+    ahead = parseInt(parts[0], 10) || 0;
+    behind = parseInt(parts[1], 10) || 0;
+  }
+
   return {
     isGit: true,
     branch: branch || 'HEAD',
     dirtyCount: dirtyLines.length,
+    ahead,
+    behind,
+    remoteUrl: normalizeGitRemoteToWebUrl(remoteRaw),
     lastCommit,
   };
 }
@@ -72,11 +96,13 @@ function detectStackAndScripts(projectPath, entries) {
   const names = new Set(entries.map((e) => e.name.toLowerCase()));
   const detected = [];
   let npmScripts = [];
+  let pkgVersion = '';
 
   if (names.has('package.json')) {
     detected.push('Node.js');
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'));
+      if (pkg.version) pkgVersion = `v${pkg.version}`;
       const deps = { ...pkg.dependencies, ...pkg.devDependencies };
       if (deps.electron) detected.push('Electron');
       if (deps.react) detected.push('React');
@@ -91,6 +117,18 @@ function detectStackAndScripts(projectPath, entries) {
     }
   }
 
+  if (names.has('tsconfig.json')) {
+    detected.push('TypeScript');
+  }
+  if (names.has('go.mod') || [...names].some((n) => n.endsWith('.go'))) {
+    detected.push('Go');
+  }
+  if (names.has('dockerfile') || names.has('docker-compose.yml') || names.has('docker-compose.yaml')) {
+    detected.push('Docker');
+  }
+  if (names.has('firebase.json') || names.has('.firebaserc')) {
+    detected.push('Firebase');
+  }
   if (names.has('requirements.txt') || names.has('pyproject.toml') || [...names].some((n) => n.endsWith('.py'))) {
     detected.push('Python');
   }
@@ -105,8 +143,9 @@ function detectStackAndScripts(projectPath, entries) {
   }
 
   return {
-    stack: [...new Set(detected)].slice(0, 4),
+    stack: [...new Set(detected)].slice(0, 5),
     npmScripts,
+    pkgVersion,
   };
 }
 
@@ -205,10 +244,14 @@ async function scanProjects(rootDir, metaMap = {}) {
         tags: Array.isArray(savedMeta.tags) && savedMeta.tags.length > 0 ? savedMeta.tags : stackInfo.stack,
         detectedStack: stackInfo.stack,
         npmScripts: stackInfo.npmScripts,
+        pkgVersion: stackInfo.pkgVersion || '',
         pinned: Boolean(savedMeta.pinned),
         archived: Boolean(savedMeta.archived),
+        openCount: Number(savedMeta.openCount) || 0,
+        lastOpenedAt: Number(savedMeta.lastOpenedAt) || 0,
         status: savedMeta.status || 'active',
         runCommand: savedMeta.runCommand || '',
+        stackCommands: Array.isArray(savedMeta.stackCommands) ? savedMeta.stackCommands : [],
         tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
         links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
         notes: savedMeta.notes || '',

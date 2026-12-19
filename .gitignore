@@ -1,4 +1,6 @@
 node_modules/
 dist/
+release/
+launch-silent.vbs
 .DS_Store
 *.log

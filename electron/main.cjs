@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, protocol, net, Tray, Menu, globalShortcut, nativeImage } = require('electron');
+const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -20,11 +21,92 @@ protocol.registerSchemesAsPrivileged([
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_ROOT = 'c:\\Users\\Leandro\\Documents\\Leandro\\projetinhos';
+const GITHUB_REPO = 'LeandroBarbos-dev/ProjectHub';
+
+function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
 const runningProcesses = new Map(); // projectId -> { child, command, logs: string[] }
 let mainWindow = null;
+let widgetWindow = null;
+let appTray = null;
+let isQuitting = false;
 let rootWatcher = null;
 let watchDebounceTimer = null;
+let localServerUrl = null;
+
+function startLocalStaticServer() {
+  if (localServerUrl) return Promise.resolve(localServerUrl);
+  const distDir = path.join(__dirname, '..', 'dist');
+  const mimeTypes = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.json': 'application/json',
+  };
+
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      const fullPath = path.join(distDir, rel);
+      if (!fullPath.startsWith(distDir) || !fs.existsSync(fullPath)) {
+        const indexFile = path.join(distDir, 'index.html');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        fs.createReadStream(indexFile).pipe(res);
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+      fs.createReadStream(fullPath).pipe(res);
+    });
+    server.on('error', () => {
+      server.listen(0, 'localhost', () => {
+        const { port } = server.address();
+        localServerUrl = `http://localhost:${port}`;
+        resolve(localServerUrl);
+      });
+    });
+    server.listen(41731, 'localhost', () => {
+      const { port } = server.address();
+      localServerUrl = `http://localhost:${port}`;
+      resolve(localServerUrl);
+    });
+  });
+}
+
+function getAppIconPath(preferIco = false) {
+  const filename = preferIco ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    path.join(__dirname, '..', 'build', filename),
+    path.join(__dirname, '..', 'dist', 'icon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function createTrayIcon() {
+  const iconPath = getAppIconPath(false);
+  if (iconPath) {
+    return nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#ec4899"/></linearGradient></defs><rect width="30" height="30" x="1" y="1" rx="8" fill="url(#g)"/><path d="M9 12h14v2.5H9zm0 5h10v2.5H9z" fill="#fff"/></svg>`;
+  const img = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  return img.resize({ width: 16, height: 16 });
+}
+
+function broadcastToWindows(channel, payload) {
+  mainWindow?.webContents.send(channel, payload);
+  widgetWindow?.webContents.send(channel, payload);
+}
 
 function startRootWatcher(rootDir) {
   if (rootWatcher) {
@@ -44,7 +126,7 @@ function startRootWatcher(rootDir) {
       if (normalized.endsWith('.projecthub/project.json') || !normalized.includes('/')) {
         clearTimeout(watchDebounceTimer);
         watchDebounceTimer = setTimeout(() => {
-          mainWindow?.webContents.send('projects:changed');
+          broadcastToWindows('projects:changed');
         }, 450);
       }
     });
@@ -133,6 +215,45 @@ function dehydrateAssetUrl(projectPath, value) {
   return value;
 }
 
+function getDefaultWorkspaces(saved) {
+  if (Array.isArray(saved.workspaces)) {
+    return saved.workspaces;
+  }
+  if (saved.rootDir) {
+    return [
+      {
+        id: 'default',
+        name: path.basename(saved.rootDir) || 'Projetos',
+        path: saved.rootDir,
+      },
+    ];
+  }
+  return [];
+}
+
+function getDirSizeBytes(dirPath, maxDepth = 5, depth = 0) {
+  let total = 0;
+  if (!fs.existsSync(dirPath) || depth > maxDepth) return 0;
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        total += getDirSizeBytes(full, maxDepth, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return total;
+}
+
 function writeLocalProjectHub(projectPath, data) {
   const hubDir = path.join(projectPath, '.projecthub');
   fs.mkdirSync(hubDir, { recursive: true });
@@ -187,18 +308,17 @@ async function runGitCommand(projectPath, args) {
 }
 
 function createWindow() {
+  const iconPath = getAppIconPath(true) || getAppIconPath(false);
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 940,
     minHeight: 620,
-    backgroundColor: '#0b0e14',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#0b0e14',
-      symbolColor: '#94a3b8',
-      height: 38,
-    },
+    icon: iconPath || undefined,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -210,43 +330,281 @@ function createWindow() {
   if (isDev) {
     win.loadURL('http://localhost:5173');
   } else {
-    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    startLocalStaticServer().then((baseUrl) => win.loadURL(baseUrl));
   }
+
+  const cleanUA = win.webContents
+    .getUserAgent()
+    .replace(/Electron\/\S+\s?/g, '')
+    .replace(/project-hub\/\S+\s?/g, '');
+  win.webContents.setUserAgent(cleanUA);
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (
+      url.includes('accounts.google.com') ||
+      url.includes('firebaseapp.com') ||
+      url.includes('googleapis.com')
+    ) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 500,
+          height: 660,
+          autoHideMenuBar: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        },
+      };
+    }
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('did-create-window', (childWin) => {
+    childWin.webContents.setUserAgent(cleanUA);
+  });
+
+  win.on('close', (e) => {
+    const settings = readJsonStore('settings.json', {});
+    if (!isQuitting && settings.minimizeToTray) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
+
   mainWindow = win;
+}
+
+function createWidgetWindow() {
+  if (widgetWindow && !widgetWindow.isDestroyed()) {
+    widgetWindow.show();
+    return widgetWindow;
+  }
+
+  const settings = readJsonStore('settings.json', {});
+  const savedPos = settings.widgetPos || {};
+  const alwaysOnTop = Boolean(settings.widgetAlwaysOnTop);
+
+  const w = new BrowserWindow({
+    width: 316,
+    height: 430,
+    x: typeof savedPos.x === 'number' ? savedPos.x : undefined,
+    y: typeof savedPos.y === 'number' ? savedPos.y : undefined,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    skipTaskbar: true,
+    alwaysOnTop,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const isDev = process.argv.includes('--dev');
+  if (isDev) {
+    w.loadURL('http://localhost:5173/#widget');
+  } else {
+    startLocalStaticServer().then((baseUrl) => w.loadURL(`${baseUrl}/#widget`));
+  }
+
+  w.on('moved', () => {
+    if (w.isDestroyed()) return;
+    const [x, y] = w.getPosition();
+    const cur = readJsonStore('settings.json', {});
+    writeJsonStore('settings.json', { ...cur, widgetPos: { x, y } });
+  });
+
+  w.on('closed', () => {
+    widgetWindow = null;
+  });
+
+  widgetWindow = w;
+  return w;
+}
+
+function setupTray() {
+  if (appTray) return;
+  try {
+    appTray = new Tray(createTrayIcon());
+    appTray.setToolTip('Project Hub');
+    const buildMenu = () =>
+      Menu.buildFromTemplate([
+        {
+          label: 'Abrir Project Hub',
+          click: () => {
+            if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+            mainWindow.show();
+            mainWindow.focus();
+          },
+        },
+        {
+          label: 'Busca Rápida (Alt+Space)',
+          click: () => {
+            if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+            mainWindow.show();
+            mainWindow.focus();
+            mainWindow.webContents.send('ui:openPalette');
+          },
+        },
+        {
+          label: 'Mostrar / Ocultar Widget de Desktop',
+          click: () => {
+            if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
+              widgetWindow.hide();
+            } else {
+              createWidgetWindow();
+            }
+          },
+        },
+        { type: 'separator' },
+        {
+          label: 'Sair do Project Hub',
+          click: () => {
+            isQuitting = true;
+            app.quit();
+          },
+        },
+      ]);
+    appTray.setContextMenu(buildMenu());
+    appTray.on('click', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+      if (mainWindow.isVisible()) {
+        mainWindow.focus();
+      } else {
+        mainWindow.show();
+      }
+    });
+  } catch {
+    // Tray optional fallback
+  }
+}
+
+function registerGlobalShortcuts() {
+  globalShortcut.unregisterAll();
+  const settings = readJsonStore('settings.json', {});
+  if (settings.globalShortcutEnabled !== false) {
+    try {
+      globalShortcut.register('Alt+Space', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+        mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('ui:openPalette');
+      });
+    } catch {
+      // Ignore if Alt+Space is claimed by another app
+    }
+  }
 }
 
 app.whenReady().then(() => {
   protocol.handle('hub', (request) => {
     const url = new URL(request.url);
+    let resolvedTarget = '';
+
     if (url.hostname === 'local-asset') {
       const target = url.searchParams.get('p');
       if (!target || !fs.existsSync(target)) {
         return new Response('Not Found', { status: 404 });
       }
-      return net.fetch(pathToFileURL(path.resolve(target)).toString());
+      resolvedTarget = path.resolve(target);
+    } else {
+      const relativePath = decodeURIComponent(url.hostname + url.pathname).replace(/^\/+/, '');
+      const targetPath = path.join(app.getPath('userData'), relativePath);
+      const normalizedRoot = path.resolve(app.getPath('userData'));
+      resolvedTarget = path.resolve(targetPath);
+      if (!resolvedTarget.startsWith(normalizedRoot)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (!fs.existsSync(resolvedTarget)) {
+        return new Response('Not Found', { status: 404 });
+      }
     }
-    const relativePath = decodeURIComponent(url.hostname + url.pathname).replace(/^\/+/, '');
-    const targetPath = path.join(app.getPath('userData'), relativePath);
-    const normalizedRoot = path.resolve(app.getPath('userData'));
-    const resolvedTarget = path.resolve(targetPath);
-    if (!resolvedTarget.startsWith(normalizedRoot)) {
-      return new Response('Forbidden', { status: 403 });
+
+    const ext = path.extname(resolvedTarget).toLowerCase();
+    const videoMimes = {
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mov': 'video/quicktime',
+      '.mkv': 'video/x-matroska',
+    };
+
+    if (videoMimes[ext]) {
+      const stat = fs.statSync(resolvedTarget);
+      const fileSize = stat.size;
+      const rangeHeader = request.headers.get('range');
+      const contentType = videoMimes[ext];
+
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = match ? parseInt(match[1], 10) : 0;
+        const end = match && match[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : Math.min(start + 2 * 1024 * 1024, fileSize - 1);
+        const chunkSize = end - start + 1;
+        const stream = fs.createReadStream(resolvedTarget, { start, end });
+        return new Response(stream, {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(chunkSize),
+            'Content-Type': contentType,
+          },
+        });
+      }
+
+      const stream = fs.createReadStream(resolvedTarget);
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+          'Content-Type': contentType,
+        },
+      });
     }
+
     return net.fetch(pathToFileURL(resolvedTarget).toString());
   });
 
   const initialSettings = readJsonStore('settings.json', {});
-  startRootWatcher(initialSettings.rootDir || DEFAULT_ROOT);
+  if (initialSettings.rootDir) {
+    startRootWatcher(initialSettings.rootDir);
+  }
 
   ipcMain.handle('settings:get', () => {
     const saved = readJsonStore('settings.json', {});
     return {
-      rootDir: saved.rootDir || DEFAULT_ROOT,
+      rootDir: saved.rootDir || '',
+      workspaces: getDefaultWorkspaces(saved),
       theme: saved.theme || 'dark',
+      accentColor: saved.accentColor || '',
       wallpaper: saved.wallpaper || '',
+      recentWallpapers: Array.isArray(saved.recentWallpapers) ? saved.recentWallpapers.slice(0, 3) : [],
+      wallpaperBlur: typeof saved.wallpaperBlur === 'number' ? saved.wallpaperBlur : 8,
+      wallpaperOpacity: typeof saved.wallpaperOpacity === 'number' ? saved.wallpaperOpacity : 72,
+      bgMaterial: saved.bgMaterial || 'none',
+      glassOpacity: typeof saved.glassOpacity === 'number' ? saved.glassOpacity : 45,
+      fontPreset: saved.fontPreset || 'system',
       viewMode: saved.viewMode || 'grid',
       gridSize: saved.gridSize || 'medium',
+      sortBy: saved.sortBy || 'recent',
+      customOrder: Array.isArray(saved.customOrder) ? saved.customOrder : [],
+      showSummary: saved.showSummary !== false,
+      lastOpenedProjectId: saved.lastOpenedProjectId || '',
       defaultStorage: saved.defaultStorage || 'central',
+      terminal: saved.terminal || 'cmd',
+      commitTemplate: saved.commitTemplate || 'chore({project}): atualização {date} {time} ({files} arq)',
+      minimizeToTray: Boolean(saved.minimizeToTray),
+      globalShortcutEnabled: saved.globalShortcutEnabled !== false,
+      widgetAlwaysOnTop: Boolean(saved.widgetAlwaysOnTop),
+      autoLaunch: Boolean(saved.autoLaunch),
+      snippets: Array.isArray(saved.snippets) ? saved.snippets : null,
+      githubToken: saved.githubToken || '',
+      githubUser: saved.githubUser || '',
     };
   });
 
@@ -257,7 +615,80 @@ app.whenReady().then(() => {
     if (settings.rootDir) {
       startRootWatcher(settings.rootDir);
     }
+    if ('globalShortcutEnabled' in settings) {
+      registerGlobalShortcuts();
+    }
+    if ('widgetAlwaysOnTop' in settings && widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.setAlwaysOnTop(Boolean(settings.widgetAlwaysOnTop));
+    }
     return next;
+  });
+
+  ipcMain.handle('widget:toggle', () => {
+    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
+      widgetWindow.hide();
+      return { visible: false };
+    }
+    createWidgetWindow();
+    return { visible: true };
+  });
+
+  ipcMain.handle('widget:state', () => {
+    const settings = readJsonStore('settings.json', {});
+    return {
+      visible: Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()),
+      alwaysOnTop: Boolean(settings.widgetAlwaysOnTop),
+    };
+  });
+
+  ipcMain.handle('widget:setAlwaysOnTop', (_event, val) => {
+    const current = readJsonStore('settings.json', {});
+    writeJsonStore('settings.json', { ...current, widgetAlwaysOnTop: Boolean(val) });
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      widgetWindow.setAlwaysOnTop(Boolean(val));
+    }
+    return { alwaysOnTop: Boolean(val) };
+  });
+
+  ipcMain.handle('window:focusMain', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    mainWindow.show();
+    mainWindow.focus();
+    return { ok: true };
+  });
+
+  ipcMain.handle('window:minimize', () => {
+    mainWindow?.minimize();
+  });
+
+  ipcMain.handle('window:maximize', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  });
+
+  ipcMain.handle('window:close', () => {
+    mainWindow?.close();
+  });
+
+  ipcMain.handle('window:showDesktopBehind', async () => {
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-Command', '(New-Object -ComObject Shell.Application).MinimizeAll()'],
+        { windowsHide: true }
+      );
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      }, 140);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   });
 
   ipcMain.handle('settings:pickFolder', async () => {
@@ -271,9 +702,11 @@ app.whenReady().then(() => {
 
   ipcMain.handle('settings:pickWallpaper', async () => {
     const result = await dialog.showOpenDialog({
-      title: 'Escolher plano de fundo do app',
+      title: 'Escolher imagem ou vídeo de plano de fundo',
       properties: ['openFile'],
-      filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      filters: [
+        { name: 'Imagens e Vídeos', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'webm', 'mov'] },
+      ],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     const src = result.filePaths[0];
@@ -287,7 +720,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('projects:scan', async () => {
     const settings = readJsonStore('settings.json', {});
-    const rootDir = settings.rootDir || DEFAULT_ROOT;
+    const rootDir = settings.rootDir || '';
     const metaMap = readJsonStore('projects-meta.json', {});
     const projects = await scanProjects(rootDir, metaMap);
     return { rootDir, projects };
@@ -295,7 +728,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('projects:saveMeta', (_event, projectId, meta) => {
     const settings = readJsonStore('settings.json', {});
-    const rootDir = settings.rootDir || DEFAULT_ROOT;
+    const rootDir = settings.rootDir || '';
     const projectPath = path.join(rootDir, projectId);
     const metaMap = readJsonStore('projects-meta.json', {});
     const centralCurrent = metaMap[projectId] || {};
@@ -354,6 +787,134 @@ app.whenReady().then(() => {
     return readReadmeContent(projectPath);
   });
 
+  ipcMain.handle('projects:saveReadme', (_event, projectPath, content) => {
+    try {
+      fs.writeFileSync(path.join(projectPath, 'README.md'), content, 'utf8');
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('settings:export', async () => {
+    const result = await dialog.showSaveDialog({
+      title: 'Exportar configurações do Project Hub',
+      defaultPath: 'project-hub-backup.json',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false };
+    const settings = readJsonStore('settings.json', {});
+    const safeSettings = { ...settings };
+    delete safeSettings.githubToken; // Não exportar token sensível no backup
+    const meta = readJsonStore('projects-meta.json', {});
+    fs.writeFileSync(
+      result.filePath,
+      JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), settings: safeSettings, projectsMeta: meta }, null, 2),
+      'utf8'
+    );
+    return { ok: true, filePath: result.filePath };
+  });
+
+  ipcMain.handle('settings:import', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Importar backup do Project Hub',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return { ok: false };
+    try {
+      const data = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8'));
+      if (data.settings) {
+        const cur = readJsonStore('settings.json', {});
+        writeJsonStore('settings.json', { ...cur, ...data.settings });
+      }
+      if (data.projectsMeta) {
+        const curMeta = readJsonStore('projects-meta.json', {});
+        writeJsonStore('projects-meta.json', { ...curMeta, ...data.projectsMeta });
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('settings:setAutoLaunch', (_event, enabled) => {
+    const current = readJsonStore('settings.json', {});
+    writeJsonStore('settings.json', { ...current, autoLaunch: Boolean(enabled) });
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        path: process.execPath,
+        args: app.isPackaged ? [] : [path.join(__dirname, '..')],
+      });
+    } catch {
+      // ignore if unsupported
+    }
+    return { ok: true, autoLaunch: Boolean(enabled) };
+  });
+
+  ipcMain.handle('app:getVersion', () => {
+    return { version: app.getVersion(), isPackaged: app.isPackaged };
+  });
+
+  ipcMain.handle('app:checkUpdates', async () => {
+    const currentVersion = app.getVersion();
+    try {
+      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'ProjectHub-Updater',
+        },
+      });
+      if (res.status === 404) {
+        return { ok: true, hasUpdate: false, currentVersion, message: 'Nenhuma release publicada ainda.' };
+      }
+      if (!res.ok) {
+        return { ok: false, currentVersion, error: `GitHub HTTP ${res.status}` };
+      }
+      const release = await res.json();
+      const latestVersion = (release.tag_name || '').replace(/^v/i, '');
+      const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+      const exeAsset = (release.assets || []).find((a) => /\.exe$/i.test(a.name));
+      return {
+        ok: true,
+        hasUpdate,
+        currentVersion,
+        latestVersion,
+        releaseName: release.name || release.tag_name,
+        releaseNotes: release.body || '',
+        releaseUrl: release.html_url,
+        downloadUrl: exeAsset?.browser_download_url || release.html_url,
+      };
+    } catch (err) {
+      return { ok: false, currentVersion, error: err.message };
+    }
+  });
+
+  ipcMain.handle('app:createDesktopShortcut', async () => {
+    try {
+      const desktopDir = app.getPath('desktop');
+      const lnkPath = path.join(desktopDir, 'Project Hub.lnk');
+      const icoPath = getAppIconPath(true);
+      const iconClause = icoPath ? `$s.IconLocation = '${icoPath.replace(/'/g, "''")}';` : '';
+      let psCmd = '';
+      if (app.isPackaged) {
+        const exePath = process.execPath;
+        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = '${exePath.replace(/'/g, "''")}'; $s.WorkingDirectory = '${path.dirname(exePath).replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Project Hub'; $s.Save()`;
+      } else {
+        const projectDir = path.join(__dirname, '..');
+        const vbsPath = path.join(projectDir, 'launch-silent.vbs');
+        const vbsContent = `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.CurrentDirectory = "${projectDir.replace(/\\/g, '\\\\')}"\r\nWshShell.Run "cmd /c npx electron .", 0, False\r\n`;
+        fs.writeFileSync(vbsPath, vbsContent, 'utf8');
+        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsPath}"'; $s.WorkingDirectory = '${projectDir.replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Project Hub'; $s.Save()`;
+      }
+      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true });
+      return { ok: true, path: lnkPath };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('projects:pickBanner', async (_event, projectId, storageMode) => {
     const result = await dialog.showOpenDialog({
       title: 'Escolher imagem de banner',
@@ -366,7 +927,7 @@ app.whenReady().then(() => {
     const ext = path.extname(src) || '.png';
     if (storageMode === 'local') {
       const settings = readJsonStore('settings.json', {});
-      const rootDir = settings.rootDir || DEFAULT_ROOT;
+      const rootDir = settings.rootDir || '';
       const assetsDir = path.join(rootDir, projectId, '.projecthub', 'assets');
       fs.mkdirSync(assetsDir, { recursive: true });
       const fileName = `banner-${Date.now()}${ext}`;
@@ -395,7 +956,7 @@ app.whenReady().then(() => {
     const ext = path.extname(src) || '.png';
     if (storageMode === 'local') {
       const settings = readJsonStore('settings.json', {});
-      const rootDir = settings.rootDir || DEFAULT_ROOT;
+      const rootDir = settings.rootDir || '';
       const assetsDir = path.join(rootDir, projectId, '.projecthub', 'assets');
       fs.mkdirSync(assetsDir, { recursive: true });
       const fileName = `icon-${Date.now()}${ext}`;
@@ -459,12 +1020,184 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('projects:readEnv', (_event, projectPath) => {
+    const envPath = path.join(projectPath, '.env');
+    if (!fs.existsSync(envPath)) {
+      return { exists: false, content: '' };
+    }
+    try {
+      return { exists: true, content: fs.readFileSync(envPath, 'utf8') };
+    } catch (err) {
+      return { exists: false, content: '', error: err.message };
+    }
+  });
+
+  ipcMain.handle('projects:saveEnv', (_event, projectPath, content) => {
+    try {
+      fs.writeFileSync(path.join(projectPath, '.env'), content, 'utf8');
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('projects:getDiskInfo', (_event, projectPath) => {
+    const targets = ['node_modules', '.venv', 'venv', '__pycache__'];
+    const found = [];
+    for (const dirName of targets) {
+      const targetPath = path.join(projectPath, dirName);
+      if (fs.existsSync(targetPath)) {
+        found.push({
+          name: dirName,
+          bytes: getDirSizeBytes(targetPath, 5),
+        });
+      }
+    }
+    return { items: found };
+  });
+
+  ipcMain.handle('projects:cleanDeps', (_event, projectPath, dirName) => {
+    const allowed = new Set(['node_modules', '.venv', 'venv', '__pycache__']);
+    if (!allowed.has(dirName)) return { ok: false, error: 'Pasta não permitida.' };
+    const targetPath = path.join(projectPath, dirName);
+    if (!fs.existsSync(targetPath)) return { ok: false, error: 'Pasta não encontrada.' };
+    try {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('github:verifyToken', async (_event, token) => {
+    if (!token || !token.trim()) return { ok: false, error: 'Token vazio.' };
+    try {
+      const res = await fetch('https://api.github.com/user', {
+        headers: {
+          Authorization: `Bearer ${token.trim()}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'ProjectHub-Electron',
+        },
+      });
+      if (!res.ok) {
+        return { ok: false, error: `Token inválido (HTTP ${res.status}).` };
+      }
+      const user = await res.json();
+      const current = readJsonStore('settings.json', {});
+      writeJsonStore('settings.json', {
+        ...current,
+        githubToken: token.trim(),
+        githubUser: user.login || '',
+      });
+      return { ok: true, login: user.login, avatar: user.avatar_url };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('github:publish', async (_event, { projectPath, repoName, description, isPrivate }) => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    if (!token) {
+      return { ok: false, error: 'Configure seu GitHub Token em "Tema / Configurações" primeiro.' };
+    }
+
+    const cleanRepoName = (repoName || path.basename(projectPath)).trim().replace(/\s+/g, '-');
+    try {
+      const res = await fetch('https://api.github.com/user/repos', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'ProjectHub-Electron',
+        },
+        body: JSON.stringify({
+          name: cleanRepoName,
+          description: description || '',
+          private: Boolean(isPrivate),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, error: data.message || `Erro GitHub (HTTP ${res.status})` };
+      }
+
+      const cloneUrl = data.clone_url;
+      const htmlUrl = data.html_url;
+
+      if (!fs.existsSync(path.join(projectPath, '.git'))) {
+        await runGitCommand(projectPath, ['init']);
+      }
+      await runGitCommand(projectPath, ['branch', '-M', 'main']);
+
+      const gitignorePath = path.join(projectPath, '.gitignore');
+      if (!fs.existsSync(gitignorePath) && fs.existsSync(path.join(projectPath, 'package.json'))) {
+        fs.writeFileSync(gitignorePath, 'node_modules/\ndist/\n.DS_Store\n*.log\n', 'utf8');
+      }
+
+      const existingRemote = await runGitCommand(projectPath, ['remote', 'get-url', 'origin']);
+      if (existingRemote.ok) {
+        await runGitCommand(projectPath, ['remote', 'set-url', 'origin', cloneUrl]);
+      } else {
+        await runGitCommand(projectPath, ['remote', 'add', 'origin', cloneUrl]);
+      }
+
+      const hasCommits = await runGitCommand(projectPath, ['rev-parse', '--verify', 'HEAD']);
+      if (!hasCommits.ok) {
+        await runGitCommand(projectPath, ['add', '.']);
+        await runGitCommand(projectPath, ['commit', '-m', 'Initial commit']);
+      }
+
+      const pushRes = await runGitCommand(projectPath, ['push', '-u', 'origin', 'main']);
+      if (!pushRes.ok) {
+        return { ok: false, error: `Repo criado (${htmlUrl}), mas falhou o push: ${pushRes.output}`, htmlUrl };
+      }
+
+      return { ok: true, htmlUrl, cloneUrl };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('projects:clone', async (_event, { repoUrl, folderName, openWith }) => {
+    const url = (repoUrl || '').trim();
+    if (!url) return { ok: false, error: 'URL do repositório vazia.' };
+
+    const settings = readJsonStore('settings.json', {});
+    const rootDir = settings.rootDir || '';
+    const derivedName = (folderName || url.split('/').pop()?.replace(/\.git$/i, '') || 'projeto-clonado')
+      .trim()
+      .replace(/[<>:"/\\|?*]/g, '-');
+    const targetDir = path.join(rootDir, derivedName);
+
+    if (fs.existsSync(targetDir)) {
+      return { ok: false, error: `A pasta "${derivedName}" já existe.` };
+    }
+
+    const cloneRes = await runGitCommand(rootDir, ['clone', url, derivedName]);
+    if (!cloneRes.ok) {
+      return { ok: false, error: cloneRes.output };
+    }
+
+    if (openWith === 'vscode') {
+      spawnDetached('code', [targetDir], { shell: true, windowsHide: true });
+    } else if (openWith === 'antigravity') {
+      const exe = findAntigravityExe();
+      if (exe) spawnDetached(exe, [targetDir], { windowsHide: false });
+      else spawnDetached('agy', [targetDir], { shell: true, windowsHide: true });
+    }
+
+    return { ok: true, name: derivedName, path: targetDir };
+  });
+
   ipcMain.handle('projects:create', async (_event, { name, template, initGit, createReadme, openWith }) => {
     const cleanName = (name || '').trim().replace(/[<>:"/\\|?*]/g, '-');
     if (!cleanName) return { ok: false, error: 'Nome inválido.' };
 
     const settings = readJsonStore('settings.json', {});
-    const rootDir = settings.rootDir || DEFAULT_ROOT;
+    const rootDir = settings.rootDir || '';
     const targetDir = path.join(rootDir, cleanName);
 
     if (fs.existsSync(targetDir)) {
@@ -577,8 +1310,12 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
-  ipcMain.handle('actions:openTerminal', (_event, projectPath, shellType = 'cmd') => {
-    if (shellType === 'powershell') {
+  ipcMain.handle('actions:openTerminal', (_event, projectPath, shellType) => {
+    const settings = readJsonStore('settings.json', {});
+    const chosen = shellType || settings.terminal || 'cmd';
+    if (chosen === 'wt') {
+      spawnDetached('wt.exe', ['-d', projectPath], { windowsHide: false });
+    } else if (chosen === 'powershell') {
       spawnDetached('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', `Set-Location -LiteralPath '${projectPath.replace(/'/g, "''")}'`], {
         windowsHide: true,
       });
@@ -621,14 +1358,30 @@ app.whenReady().then(() => {
       windowsHide: true,
     });
 
-    const entry = { child, command, logs: [`$ ${command}\n`] };
+    const entry = { child, command, logs: [`$ ${command}\n`], detectedUrl: null };
     runningProcesses.set(projectId, entry);
+
+    const stripAnsi = (str) => str.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
 
     const pushLog = (chunk) => {
       const text = chunk.toString();
       entry.logs.push(text);
       if (entry.logs.length > 300) entry.logs.shift();
       mainWindow?.webContents.send('runner:log', { projectId, text });
+
+      if (!entry.detectedUrl) {
+        const clean = stripAnsi(text);
+        const match = clean.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+(?:\/[^\s"'<>]*)?/i);
+        if (match) {
+          entry.detectedUrl = match[0].replace('0.0.0.0', 'localhost').replace(/[.,;)]+$/, '');
+          broadcastToWindows('runner:status', {
+            projectId,
+            running: true,
+            command,
+            detectedUrl: entry.detectedUrl,
+          });
+        }
+      }
     };
 
     child.stdout?.on('data', pushLog);
@@ -637,10 +1390,10 @@ app.whenReady().then(() => {
     child.on('close', (code) => {
       pushLog(`\n[Processo encerrado com código ${code ?? 0}]\n`);
       runningProcesses.delete(projectId);
-      mainWindow?.webContents.send('runner:status', { projectId, running: false });
+      broadcastToWindows('runner:status', { projectId, running: false });
     });
 
-    mainWindow?.webContents.send('runner:status', { projectId, running: true, command });
+    broadcastToWindows('runner:status', { projectId, running: true, command });
     return { ok: true };
   });
 
@@ -658,7 +1411,7 @@ app.whenReady().then(() => {
   ipcMain.handle('runner:list', () => {
     const result = {};
     for (const [id, entry] of runningProcesses.entries()) {
-      result[id] = { running: true, command: entry.command, logs: entry.logs.join('') };
+      result[id] = { running: true, command: entry.command, detectedUrl: entry.detectedUrl, logs: entry.logs.join('') };
     }
     return result;
   });
@@ -675,10 +1428,29 @@ app.whenReady().then(() => {
     };
   });
 
+  ipcMain.handle('git:branches', async (_event, projectPath) => {
+    const res = await runGitCommand(projectPath, ['branch', '--format=%(refname:short)']);
+    const current = await runGitCommand(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const branches = res.ok ? res.output.split(/\r?\n/).map((b) => b.trim()).filter(Boolean) : [];
+    return { current: current.ok ? current.output.trim() : '', branches };
+  });
+
+  ipcMain.handle('git:checkout', (_event, projectPath, branch) => {
+    return runGitCommand(projectPath, ['checkout', branch]);
+  });
+
+  ipcMain.handle('git:diff', async (_event, projectPath) => {
+    const res = await runGitCommand(projectPath, ['diff']);
+    const text = res.ok ? res.output : '';
+    return { ok: res.ok, diff: text.slice(0, 40000) };
+  });
+
+  ipcMain.handle('git:fetch', (_event, projectPath) => runGitCommand(projectPath, ['fetch']));
+
   ipcMain.handle('git:pull', (_event, projectPath) => runGitCommand(projectPath, ['pull']));
   ipcMain.handle('git:pullAll', async () => {
     const settings = readJsonStore('settings.json', {});
-    const rootDir = settings.rootDir || DEFAULT_ROOT;
+    const rootDir = settings.rootDir || '';
     const metaMap = readJsonStore('projects-meta.json', {});
     const projects = await scanProjects(rootDir, metaMap);
     const gitProjects = projects.filter((p) => p.git?.isGit && !p.archived);
@@ -693,6 +1465,102 @@ app.whenReady().then(() => {
     );
     return { total: gitProjects.length, okCount, failCount };
   });
+
+  ipcMain.handle('git:activity', async (_event, onlyMine = true) => {
+    const settings = readJsonStore('settings.json', {});
+    const rootDir = settings.rootDir || '';
+    const metaMap = readJsonStore('projects-meta.json', {});
+    const projects = await scanProjects(rootDir, metaMap);
+    const gitProjects = projects.filter((p) => p.git?.isGit && !p.archived);
+
+    let globalAuthor = '';
+    if (onlyMine) {
+      const emailRes = await runGitCommand(rootDir, ['config', '--global', 'user.email']);
+      const nameRes = await runGitCommand(rootDir, ['config', '--global', 'user.name']);
+      const email = emailRes.ok && emailRes.output !== 'Comando executado com sucesso.' ? emailRes.output.trim() : '';
+      const name = nameRes.ok && nameRes.output !== 'Comando executado com sucesso.' ? nameRes.output.trim() : '';
+      globalAuthor = email || name;
+    }
+
+    const days = {};
+    const byProject = [];
+    let totalCommits = 0;
+
+    await Promise.all(
+      gitProjects.map(async (p) => {
+        const args = ['log', '--since=112 days ago', '--format=%cs'];
+        if (onlyMine) {
+          let author = globalAuthor;
+          if (!author) {
+            const localEmail = await runGitCommand(p.path, ['config', 'user.email']);
+            if (localEmail.ok && localEmail.output !== 'Comando executado com sucesso.') {
+              author = localEmail.output.trim();
+            }
+          }
+          if (author) {
+            args.push(`--author=${author}`);
+          }
+        }
+        const res = await runGitCommand(p.path, args);
+        if (!res.ok || !res.output || res.output === 'Comando executado com sucesso.') return;
+        const lines = res.output.split(/\r?\n/).filter((l) => /^\d{4}-\d{2}-\d{2}$/.test(l.trim()));
+        if (lines.length === 0) return;
+        totalCommits += lines.length;
+        byProject.push({
+          id: p.id,
+          name: p.displayName,
+          color: p.color,
+          commits: lines.length,
+        });
+        for (const day of lines) {
+          const d = day.trim();
+          days[d] = (days[d] || 0) + 1;
+        }
+      })
+    );
+
+    byProject.sort((a, b) => b.commits - a.commits);
+
+    // Calculate current streak with 1-day Streak Freeze tolerance
+    let streak = 0;
+    let freezeUsed = false;
+    let consecutiveMisses = 0;
+    const cursor = new Date();
+    const fmt = (dt) => dt.toISOString().slice(0, 10);
+    if (!days[fmt(cursor)]) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    for (let step = 0; step < 112; step += 1) {
+      if (days[fmt(cursor)]) {
+        streak += 1;
+        consecutiveMisses = 0;
+      } else if (!freezeUsed && streak > 0 && consecutiveMisses === 0) {
+        // Check if the day before had commits before consuming the safety day
+        const prev = new Date(cursor);
+        prev.setDate(prev.getDate() - 1);
+        if (days[fmt(prev)]) {
+          freezeUsed = true;
+          consecutiveMisses = 1;
+        } else {
+          break;
+        }
+      } else {
+        break;
+      }
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    return {
+      days,
+      totalCommits,
+      activeDays: Object.keys(days).length,
+      streak,
+      freezeUsed,
+      onlyMine: Boolean(onlyMine),
+      authorLabel: globalAuthor,
+      byProject: byProject.slice(0, 8),
+    };
+  });
   ipcMain.handle('git:push', (_event, projectPath) => runGitCommand(projectPath, ['push']));
   ipcMain.handle('git:commitAll', async (_event, projectPath, message) => {
     const addRes = await runGitCommand(projectPath, ['add', '.']);
@@ -701,6 +1569,8 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  setupTray();
+  registerGlobalShortcuts();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -708,6 +1578,8 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  globalShortcut.unregisterAll();
   for (const entry of runningProcesses.values()) {
     try {
       spawn('taskkill', ['/pid', String(entry.child.pid), '/f', '/t'], { windowsHide: true });
@@ -719,5 +1591,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  const settings = readJsonStore('settings.json', {});
+  if (settings.minimizeToTray && !isQuitting) return;
   if (process.platform !== 'darwin') app.quit();
 });
