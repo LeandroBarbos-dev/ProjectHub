@@ -7,6 +7,7 @@ const { pathToFileURL } = require('url');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const { scanProjects, readReadmeContent } = require('./projectScanner.cjs');
+const { detectInstalledEditors, openWithEditor } = require('./editors.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -38,7 +39,7 @@ let mainWindow = null;
 let widgetWindow = null;
 let appTray = null;
 let isQuitting = false;
-let rootWatcher = null;
+let rootWatchers = [];
 let watchDebounceTimer = null;
 let localServerUrl = null;
 
@@ -119,30 +120,44 @@ function broadcastToWindows(channel, payload) {
   widgetWindow?.webContents.send(channel, payload);
 }
 
-function startRootWatcher(rootDir) {
-  if (rootWatcher) {
+function stopRootWatchers() {
+  for (const w of rootWatchers) {
     try {
-      rootWatcher.close();
+      w.close();
     } catch {
       // ignore
     }
-    rootWatcher = null;
   }
+  rootWatchers = [];
+}
+
+function startRootWatcher(rootDir) {
+  stopRootWatchers();
   if (!rootDir || !fs.existsSync(rootDir)) return;
+
+  const triggerRefresh = () => {
+    clearTimeout(watchDebounceTimer);
+    watchDebounceTimer = setTimeout(() => {
+      broadcastToWindows('projects:changed');
+    }, 450);
+  };
+
   try {
-    rootWatcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
-      if (!filename) return;
-      const normalized = filename.replace(/\\/g, '/');
-      if (normalized.includes('node_modules/') || normalized.includes('.git/')) return;
-      if (normalized.endsWith('.projecthub/project.json') || !normalized.includes('/')) {
-        clearTimeout(watchDebounceTimer);
-        watchDebounceTimer = setTimeout(() => {
-          broadcastToWindows('projects:changed');
-        }, 450);
+    rootWatchers.push(fs.watch(rootDir, { recursive: false }, triggerRefresh));
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const hubDir = path.join(rootDir, entry.name, '.projecthub');
+      if (fs.existsSync(hubDir)) {
+        try {
+          rootWatchers.push(fs.watch(hubDir, { recursive: false }, triggerRefresh));
+        } catch {
+          // ignore
+        }
       }
-    });
+    }
   } catch {
-    // Fallback silently if recursive watch is unsupported
+    // Fallback silently
   }
 }
 
@@ -242,23 +257,26 @@ function getDefaultWorkspaces(saved) {
   return [];
 }
 
-function getDirSizeBytes(dirPath, maxDepth = 5, depth = 0) {
+async function getDirSizeBytesAsync(dirPath, maxDepth = 5, depth = 0) {
+  if (depth > maxDepth) return 0;
   let total = 0;
-  if (!fs.existsSync(dirPath) || depth > maxDepth) return 0;
   try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      const full = path.join(dirPath, entry.name);
-      if (entry.isDirectory()) {
-        total += getDirSizeBytes(full, maxDepth, depth + 1);
-      } else if (entry.isFile()) {
-        try {
-          total += fs.statSync(full).size;
-        } catch {
-          // ignore
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    await Promise.all(
+      entries.map(async (entry) => {
+        const full = path.join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          total += await getDirSizeBytesAsync(full, maxDepth, depth + 1);
+        } else if (entry.isFile()) {
+          try {
+            const st = await fs.promises.stat(full);
+            total += st.size;
+          } catch {
+            // ignore
+          }
         }
-      }
-    }
+      })
+    );
   } catch {
     // ignore
   }
@@ -671,6 +689,12 @@ app.whenReady().then(() => {
       lastOpenedProjectId: saved.lastOpenedProjectId || '',
       defaultStorage: saved.defaultStorage || 'central',
       terminal: saved.terminal || 'cmd',
+      primaryEditor: saved.primaryEditor || (detectInstalledEditors().find((e) => e.installed)?.id || 'antigravity'),
+      secondaryEditor:
+        saved.secondaryEditor !== undefined
+          ? saved.secondaryEditor
+          : detectInstalledEditors().filter((e) => e.installed)[1]?.id || 'vscode',
+      customEditors: Array.isArray(saved.customEditors) ? saved.customEditors : [],
       commitTemplate: saved.commitTemplate || 'chore({project}): atualização {date} {time} ({files} arq)',
       minimizeToTray: Boolean(saved.minimizeToTray),
       globalShortcutEnabled: saved.globalShortcutEnabled !== false,
@@ -1411,16 +1435,14 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('projects:getDiskInfo', (_event, projectPath) => {
+  ipcMain.handle('projects:getDiskInfo', async (_event, projectPath) => {
     const targets = ['node_modules', '.venv', 'venv', '__pycache__'];
     const found = [];
     for (const dirName of targets) {
       const targetPath = path.join(projectPath, dirName);
       if (fs.existsSync(targetPath)) {
-        found.push({
-          name: dirName,
-          bytes: getDirSizeBytes(targetPath, 5),
-        });
+        const bytes = await getDirSizeBytesAsync(targetPath, 5);
+        found.push({ name: dirName, bytes });
       }
     }
     return { items: found };
@@ -1587,12 +1609,8 @@ app.whenReady().then(() => {
       return { ok: false, error: cloneRes.output };
     }
 
-    if (openWith === 'vscode') {
-      spawnDetached('code', [targetDir], { shell: true, windowsHide: true });
-    } else if (openWith === 'antigravity') {
-      const exe = findAntigravityExe();
-      if (exe) spawnDetached(exe, [targetDir], { windowsHide: false });
-      else spawnDetached('agy', [targetDir], { shell: true, windowsHide: true });
+    if (openWith && openWith !== 'none') {
+      openWithEditor(targetDir, openWith, settings.customEditors || []);
     }
 
     return { ok: true, name: derivedName, path: targetDir };
@@ -1696,15 +1714,42 @@ app.whenReady().then(() => {
       await runGitCommand(targetDir, ['init']);
     }
 
-    if (openWith === 'vscode') {
-      spawnDetached('code', [targetDir], { shell: true, windowsHide: true });
-    } else if (openWith === 'antigravity') {
-      const exe = findAntigravityExe();
-      if (exe) spawnDetached(exe, [targetDir], { windowsHide: false });
-      else spawnDetached('agy', [targetDir], { shell: true, windowsHide: true });
+    if (openWith && openWith !== 'none') {
+      openWithEditor(targetDir, openWith, settings.customEditors || []);
     }
 
     return { ok: true, path: targetDir, name: cleanName };
+  });
+
+  ipcMain.handle('editors:detect', (_event, forceRefresh = false) => {
+    const settings = readJsonStore('settings.json', {});
+    const detected = detectInstalledEditors(Boolean(forceRefresh));
+    const custom = (settings.customEditors || []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      cli: '',
+      installed: Boolean(c.exePath && fs.existsSync(c.exePath)),
+      exePath: c.exePath || '',
+      custom: true,
+    }));
+    return [...detected, ...custom];
+  });
+
+  ipcMain.handle('editors:pickExe', async () => {
+    const result = await dialog.showOpenDialog({
+      title: 'Selecionar executável da IDE / Editor (.exe)',
+      properties: ['openFile'],
+      filters: [{ name: 'Executáveis', extensions: ['exe', 'cmd', 'bat'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const exePath = result.filePaths[0];
+    const name = path.basename(exePath, path.extname(exePath));
+    return { id: `custom-${Date.now()}`, name, exePath };
+  });
+
+  ipcMain.handle('actions:openEditor', (_event, projectPath, editorId) => {
+    const settings = readJsonStore('settings.json', {});
+    return openWithEditor(projectPath, editorId, settings.customEditors || []);
   });
 
   ipcMain.handle('actions:openVSCode', (_event, projectPath) => {

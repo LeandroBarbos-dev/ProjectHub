@@ -58,33 +58,45 @@ async function detectGitInfo(projectPath) {
     return { isGit: false };
   }
 
-  const [branch, statusRaw, lastCommitRaw, remoteRaw, aheadBehindRaw] = await Promise.all([
-    runGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
-    runGit(projectPath, ['status', '--porcelain']),
+  // porcelain=v2 --branch gives branch, ahead/behind, and dirty files in 1 single git call
+  const [statusV2Raw, lastCommitRaw, remoteRaw] = await Promise.all([
+    runGit(projectPath, ['status', '--porcelain=v2', '--branch']),
     runGit(projectPath, ['log', '-1', '--format=%h|%s|%cr']),
     runGit(projectPath, ['remote', 'get-url', 'origin']),
-    runGit(projectPath, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']),
   ]);
 
-  const dirtyLines = statusRaw ? statusRaw.split(/\r?\n/).filter(Boolean) : [];
+  let branch = 'HEAD';
+  let ahead = 0;
+  let behind = 0;
+  let dirtyCount = 0;
+
+  if (statusV2Raw) {
+    for (const line of statusV2Raw.split(/\r?\n/)) {
+      if (!line) continue;
+      if (line.startsWith('# branch.head ')) {
+        branch = line.slice('# branch.head '.length).trim() || 'HEAD';
+      } else if (line.startsWith('# branch.ab ')) {
+        const m = line.match(/\+(\d+)\s+-(\d+)/);
+        if (m) {
+          ahead = parseInt(m[1], 10) || 0;
+          behind = parseInt(m[2], 10) || 0;
+        }
+      } else if (!line.startsWith('#')) {
+        dirtyCount += 1;
+      }
+    }
+  }
+
   let lastCommit = null;
   if (lastCommitRaw) {
     const [hash, message, timeAgo] = lastCommitRaw.split('|');
     lastCommit = { hash, message, timeAgo };
   }
 
-  let ahead = 0;
-  let behind = 0;
-  if (aheadBehindRaw) {
-    const parts = aheadBehindRaw.trim().split(/\s+/);
-    ahead = parseInt(parts[0], 10) || 0;
-    behind = parseInt(parts[1], 10) || 0;
-  }
-
   return {
     isGit: true,
-    branch: branch || 'HEAD',
-    dirtyCount: dirtyLines.length,
+    branch,
+    dirtyCount,
     ahead,
     behind,
     remoteUrl: normalizeGitRemoteToWebUrl(remoteRaw),
@@ -255,6 +267,8 @@ async function scanProjects(rootDir, metaMap = {}) {
         lastOpenedAt: Number(savedMeta.lastOpenedAt) || 0,
         status: savedMeta.status || 'active',
         runCommand: savedMeta.runCommand || '',
+        primaryEditor: savedMeta.primaryEditor || '',
+        secondaryEditor: savedMeta.secondaryEditor || '',
         stackCommands: Array.isArray(savedMeta.stackCommands) ? savedMeta.stackCommands : [],
         tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
         links: Array.isArray(savedMeta.links) ? savedMeta.links : [],

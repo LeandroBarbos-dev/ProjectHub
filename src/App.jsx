@@ -1,7 +1,40 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import hljs from 'highlight.js';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import python from 'highlight.js/lib/languages/python';
+import go from 'highlight.js/lib/languages/go';
+import xml from 'highlight.js/lib/languages/xml';
+import css from 'highlight.js/lib/languages/css';
+import json from 'highlight.js/lib/languages/json';
+import markdown from 'highlight.js/lib/languages/markdown';
+import bash from 'highlight.js/lib/languages/bash';
+import powershell from 'highlight.js/lib/languages/powershell';
+import yaml from 'highlight.js/lib/languages/yaml';
+import cLang from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import java from 'highlight.js/lib/languages/java';
+import sql from 'highlight.js/lib/languages/sql';
+import dockerfile from 'highlight.js/lib/languages/dockerfile';
+
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('go', go);
+hljs.registerLanguage('xml', xml);
+hljs.registerLanguage('css', css);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('markdown', markdown);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('powershell', powershell);
+hljs.registerLanguage('yaml', yaml);
+hljs.registerLanguage('c', cLang);
+hljs.registerLanguage('cpp', cpp);
+hljs.registerLanguage('java', java);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('dockerfile', dockerfile);
 import {
   subscribeDayflowAuth,
   signInDayflowGoogle,
@@ -240,6 +273,35 @@ function formatRemainingTimer(endTime) {
   return `${m}:${s}`;
 }
 
+function LiveElapsedTimer({ startTime }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [startTime]);
+  return <span className="dayflow-timer">{formatElapsedTimer(startTime)}</span>;
+}
+
+function LiveBreakCountdown({ endTime, onFinish }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    let notified = false;
+    const id = setInterval(() => {
+      setTick((t) => t + 1);
+      if (!notified && Date.now() >= endTime) {
+        notified = true;
+        onFinish?.();
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [endTime]);
+  return (
+    <span className="dayflow-timer" style={{ color: '#60a5fa' }}>
+      {formatRemainingTimer(endTime)}
+    </span>
+  );
+}
+
 function extractPortLabel(url) {
   if (!url) return '';
   const m = url.match(/:(\d+)/);
@@ -314,6 +376,9 @@ export default function App() {
     lastOpenedProjectId: '',
     defaultStorage: 'central',
     terminal: 'cmd',
+    primaryEditor: 'antigravity',
+    secondaryEditor: 'vscode',
+    customEditors: [],
     commitTemplate: COMMIT_PRESETS[0],
     minimizeToTray: false,
     globalShortcutEnabled: true,
@@ -399,8 +464,8 @@ export default function App() {
     freezes: 0,
     nextFreezeIn: 5,
   });
-  const [dayflowTick, setDayflowTick] = useState(0);
   const [dayflowCategory, setDayflowCategory] = useState('projetos');
+  const bgVideoRef = useRef(null);
   const [dayflowLoggingIn, setDayflowLoggingIn] = useState(false);
   const [showDayflowModal, setShowDayflowModal] = useState(false);
   const [dayflowTab, setDayflowTab] = useState('today'); // today | logs | notes | goals
@@ -423,6 +488,7 @@ export default function App() {
   const [syncPreview, setSyncPreview] = useState(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [customTemplates, setCustomTemplates] = useState([]);
+  const [editorsList, setEditorsList] = useState([]);
   const [newTaskText, setNewTaskText] = useState('');
   const [newLinkLabel, setNewLinkLabel] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
@@ -498,6 +564,7 @@ export default function App() {
       if (typeof v?.isPackaged === 'boolean') setIsPackagedApp(v.isPackaged);
     });
     window.projectHub.listCustomTemplates().then((list) => setCustomTemplates(list || []));
+    window.projectHub.detectEditors(false).then((list) => setEditorsList(list || []));
     window.projectHub.checkForUpdates().then((res) => {
       if (res?.ok && res.hasUpdate) setUpdateInfo(res);
     });
@@ -597,22 +664,15 @@ export default function App() {
   }, [dayflowUser?.uid]);
 
   useEffect(() => {
-    if (!dayflowData.activeSession?.startTime && !dayflowData.activeBreak?.endTime) return () => {};
-    let breakNotified = false;
-    const timer = setInterval(() => {
-      setDayflowTick((t) => t + 1);
-      if (
-        dayflowData.activeBreak?.endTime &&
-        !breakNotified &&
-        Date.now() >= dayflowData.activeBreak.endTime
-      ) {
-        breakNotified = true;
-        window.projectHub.showNotification('Pausa concluída! ⏱️', 'Hora de voltar ao foco no Project Hub.');
-        if (dayflowUser?.uid) clearDayflowBreak(dayflowUser.uid).catch(() => {});
-      }
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [dayflowData.activeSession?.startTime, dayflowData.activeBreak?.endTime, dayflowUser?.uid]);
+    const onVis = () => {
+      const vid = bgVideoRef.current;
+      if (!vid) return;
+      if (document.hidden) vid.pause();
+      else vid.play().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -983,6 +1043,31 @@ export default function App() {
     showToast('Notas salvas!');
   };
 
+  const getEditorMeta = (editorId) => {
+    if (!editorId || editorId === 'none') return null;
+    return editorsList.find((e) => e.id === editorId) || { id: editorId, name: editorId };
+  };
+
+  const getProjectEditorPair = (project) => {
+    const pId = project?.primaryEditor || appSettings.primaryEditor || 'antigravity';
+    const sId =
+      project?.secondaryEditor === 'none'
+        ? ''
+        : project?.secondaryEditor || (appSettings.secondaryEditor === 'none' ? '' : appSettings.secondaryEditor);
+    return {
+      primary: getEditorMeta(pId),
+      secondary: getEditorMeta(sId),
+    };
+  };
+
+  const openProjectInEditor = async (project, editorMeta) => {
+    if (!editorMeta) return;
+    trackProjectOpen(project);
+    const res = await window.projectHub.openEditor(project.path, editorMeta.id);
+    if (res && !res.ok) showToast(res.error || `Erro ao abrir ${editorMeta.name}`);
+    else showToast(`Abrindo ${project.displayName} no ${editorMeta.name}...`);
+  };
+
   const handleSaveIdentity = async (e) => {
     e.preventDefault();
     if (!editingProject) return;
@@ -1000,6 +1085,8 @@ export default function App() {
       status: editingProject.status,
       tags: tagsArray,
       runCommand: editingProject.runCommand.trim(),
+      primaryEditor: editingProject.primaryEditor || '',
+      secondaryEditor: editingProject.secondaryEditor || '',
       storageMode: editingProject.storageMode,
     });
     if (editingProject.storageMode === 'local' && editingProject.git?.isGit) {
@@ -1263,7 +1350,7 @@ export default function App() {
     <div className={shellClass} style={shellStyle}>
       {isVideoWall && (
         <>
-          <video className="bg-video" src={appSettings.wallpaper} autoPlay loop muted playsInline />
+          <video ref={bgVideoRef} className="bg-video" src={appSettings.wallpaper} autoPlay loop muted playsInline />
           <div className="bg-video-overlay" />
         </>
       )}
@@ -1606,7 +1693,7 @@ export default function App() {
         )}
 
         {dayflowData.activeSession && (
-          <div className="dayflow-focus-bar" data-tick={dayflowTick}>
+          <div className="dayflow-focus-bar">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="running-dot" />
               <div>
@@ -1615,7 +1702,7 @@ export default function App() {
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className="dayflow-timer">{formatElapsedTimer(dayflowData.activeSession.startTime)}</span>
+              <LiveElapsedTimer startTime={dayflowData.activeSession.startTime} />
               <button
                 type="button"
                 className="btn-secondary"
@@ -1648,7 +1735,6 @@ export default function App() {
         {dayflowData.activeBreak && dayflowData.activeBreak.endTime > Date.now() && (
           <div
             className="dayflow-focus-bar"
-            data-tick={dayflowTick}
             style={{ background: 'linear-gradient(90deg, rgba(59,130,246,0.16), rgba(99,102,241,0.14))', borderColor: 'rgba(59,130,246,0.45)' }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -1661,9 +1747,13 @@ export default function App() {
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className="dayflow-timer" style={{ color: '#60a5fa' }}>
-                {formatRemainingTimer(dayflowData.activeBreak.endTime)}
-              </span>
+              <LiveBreakCountdown
+                endTime={dayflowData.activeBreak.endTime}
+                onFinish={() => {
+                  window.projectHub.showNotification('Pausa concluída! ⏱️', 'Hora de voltar ao foco no Project Hub.');
+                  if (dayflowUser?.uid) clearDayflowBreak(dayflowUser.uid).catch(() => {});
+                }}
+              />
               <button
                 type="button"
                 className="btn-secondary"
@@ -1921,12 +2011,23 @@ export default function App() {
                       >
                         <Pencil size={14} />
                       </button>
-                      <button className="pill-btn" onClick={() => window.projectHub.openVSCode(project.path)}>
-                        <Code2 size={13} /> VS Code
-                      </button>
-                      <button className="pill-btn" onClick={() => window.projectHub.openAntigravity(project.path)}>
-                        <Sparkles size={13} /> Antigravity
-                      </button>
+                      {(() => {
+                        const { primary, secondary } = getProjectEditorPair(project);
+                        return (
+                          <>
+                            {primary && (
+                              <button className="pill-btn" onClick={() => openProjectInEditor(project, primary)}>
+                                <Sparkles size={13} /> {primary.name}
+                              </button>
+                            )}
+                            {secondary && (
+                              <button className="pill-btn" onClick={() => openProjectInEditor(project, secondary)}>
+                                <Code2 size={13} /> {secondary.name}
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                       <button className="pill-btn" onClick={() => window.projectHub.openTerminal(project.path)}>
                         <Terminal size={13} /> {appSettings.terminal === 'wt' ? 'WT' : appSettings.terminal === 'powershell' ? 'PS' : 'CMD'}
                       </button>
@@ -2237,26 +2338,29 @@ export default function App() {
 
                   <div className="card-actions">
                     <div className="card-actions-editors">
-                      <button
-                        className="action-btn primary"
-                        onClick={() => {
-                          trackProjectOpen(project);
-                          window.projectHub.openAntigravity(project.path);
-                          showToast(`Abrindo ${project.displayName} no Antigravity...`);
-                        }}
-                      >
-                        <Sparkles size={13} /> Antigravity
-                      </button>
-                      <button
-                        className="action-btn"
-                        onClick={() => {
-                          trackProjectOpen(project);
-                          window.projectHub.openVSCode(project.path);
-                          showToast(`Abrindo ${project.displayName} no VS Code...`);
-                        }}
-                      >
-                        <Code2 size={13} /> VS Code
-                      </button>
+                      {(() => {
+                        const { primary, secondary } = getProjectEditorPair(project);
+                        return (
+                          <>
+                            {primary && (
+                              <button
+                                className="action-btn primary"
+                                onClick={() => openProjectInEditor(project, primary)}
+                              >
+                                <Sparkles size={13} /> {primary.name}
+                              </button>
+                            )}
+                            {secondary && (
+                              <button
+                                className="action-btn"
+                                onClick={() => openProjectInEditor(project, secondary)}
+                              >
+                                <Code2 size={13} /> {secondary.name}
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
 
                     <div className="card-actions-tools">
@@ -2485,8 +2589,11 @@ export default function App() {
                       value={cloneProj.openWith}
                       onChange={(e) => setCloneProj({ ...cloneProj, openWith: e.target.value })}
                     >
-                      <option value="antigravity">Antigravity IDE</option>
-                      <option value="vscode">VS Code</option>
+                      {editorsList.map((ed) => (
+                        <option key={ed.id} value={ed.id}>
+                          {ed.name} {ed.installed ? '✓' : '(não detectado)'}
+                        </option>
+                      ))}
                       <option value="none">Não abrir agora</option>
                     </select>
                   </div>
@@ -2536,8 +2643,11 @@ export default function App() {
                       value={newProj.openWith}
                       onChange={(e) => setNewProj({ ...newProj, openWith: e.target.value })}
                     >
-                      <option value="antigravity">Antigravity IDE</option>
-                      <option value="vscode">VS Code</option>
+                      {editorsList.map((ed) => (
+                        <option key={ed.id} value={ed.id}>
+                          {ed.name} {ed.installed ? '✓' : '(não detectado)'}
+                        </option>
+                      ))}
                       <option value="none">Não abrir agora</option>
                     </select>
                   </div>
@@ -2678,6 +2788,79 @@ export default function App() {
                         />
                         <button type="button" className="btn-secondary" onClick={handleChangeRoot}>
                           Alterar Pasta
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <h3>IDEs & Editores Padrão</h3>
+                        <span style={{ fontSize: 11.5, color: '#34d399' }}>
+                          {editorsList.filter((e) => e.installed).length} detectada(s) neste PC
+                        </span>
+                      </div>
+                      <p className="setting-hint">
+                        Escolha as 2 IDEs padrão que aparecem nos cards (você também pode trocar individualmente em cada projeto no ícone de lápis).
+                      </p>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 4 }}>
+                        <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          Editor Principal (Botão 1)
+                          <select
+                            value={appSettings.primaryEditor || 'antigravity'}
+                            onChange={(e) => updateSettings({ primaryEditor: e.target.value })}
+                            style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
+                          >
+                            {editorsList.map((ed) => (
+                              <option key={ed.id} value={ed.id}>
+                                {ed.name} {ed.installed ? '✓ Instalado' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          Editor Secundário (Botão 2)
+                          <select
+                            value={appSettings.secondaryEditor ?? 'vscode'}
+                            onChange={(e) => updateSettings({ secondaryEditor: e.target.value })}
+                            style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
+                          >
+                            <option value="none">Nenhum (só 1 botão)</option>
+                            {editorsList.map((ed) => (
+                              <option key={ed.id} value={ed.id}>
+                                {ed.name} {ed.installed ? '✓ Instalado' : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={async () => {
+                            const picked = await window.projectHub.pickCustomEditorExe();
+                            if (!picked) return;
+                            const nextCustom = [...(appSettings.customEditors || []), picked];
+                            await updateSettings({ customEditors: nextCustom });
+                            const refreshed = await window.projectHub.detectEditors(true);
+                            setEditorsList(refreshed || []);
+                            showToast(`IDE "${picked.name}" adicionada!`);
+                          }}
+                        >
+                          + Adicionar outra IDE (.exe)
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={async () => {
+                            const refreshed = await window.projectHub.detectEditors(true);
+                            setEditorsList(refreshed || []);
+                            showToast(`${(refreshed || []).filter((e) => e.installed).length} IDEs detectadas!`);
+                          }}
+                        >
+                          Redetectar IDEs
                         </button>
                       </div>
                     </div>
@@ -4511,6 +4694,35 @@ export default function App() {
                   value={editingProject.tagsText}
                   onChange={(e) => setEditingProject({ ...editingProject, tagsText: e.target.value })}
                 />
+              </div>
+
+              <div className="form-group">
+                <label>IDEs deste projeto (opcional — sobrescreve o padrão do app)</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <select
+                    value={editingProject.primaryEditor || ''}
+                    onChange={(e) => setEditingProject({ ...editingProject, primaryEditor: e.target.value })}
+                  >
+                    <option value="">Botão 1: Padrão do App</option>
+                    {editorsList.map((ed) => (
+                      <option key={ed.id} value={ed.id}>
+                        {ed.name} {ed.installed ? '✓' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={editingProject.secondaryEditor || ''}
+                    onChange={(e) => setEditingProject({ ...editingProject, secondaryEditor: e.target.value })}
+                  >
+                    <option value="">Botão 2: Padrão do App</option>
+                    <option value="none">Nenhum</option>
+                    {editorsList.map((ed) => (
+                      <option key={ed.id} value={ed.id}>
+                        {ed.name} {ed.installed ? '✓' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="form-group">

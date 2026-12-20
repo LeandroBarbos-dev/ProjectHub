@@ -228,14 +228,15 @@ export async function startDayflowFocus(uid, projectName, category = 'projetos',
   const activeRef = doc(db, 'users', uid, 'meta', 'activeSession');
   const existing = await getDoc(activeRef);
   if (existing.exists()) {
-    await stopDayflowFocus(uid, existing.data());
+    await stopDayflowFocus(uid, existing.data(), { markDone: false });
   }
 
   const startTime = Date.now();
+  const dateKey = getLocalDateKey();
   const title = blockId ? projectName : `Projeto: ${projectName}`;
   const session = {
     blockId,
-    date: getLocalDateKey(),
+    date: dateKey,
     title,
     category,
     plannedMinutes: 30,
@@ -245,10 +246,22 @@ export async function startDayflowFocus(uid, projectName, category = 'projetos',
     source: 'project-hub',
   };
   await setDoc(activeRef, session);
+
+  if (blockId) {
+    const dayRef = doc(db, 'users', uid, 'days', dateKey);
+    const daySnap = await getDoc(dayRef);
+    if (daySnap.exists() && Array.isArray(daySnap.data()?.blocks)) {
+      const nextBlocks = daySnap.data().blocks.map((b) =>
+        b.id === blockId ? { ...b, status: 'active' } : b
+      );
+      await setDoc(dayRef, { date: dateKey, blocks: nextBlocks, updatedAt: Date.now() }, { merge: true });
+    }
+  }
+
   return session;
 }
 
-export async function stopDayflowFocus(uid, sessionOverride = null) {
+export async function stopDayflowFocus(uid, sessionOverride = null, { markDone = true } = {}) {
   const { db } = ensureFirebase();
   if (!uid) return null;
 
@@ -263,10 +276,11 @@ export async function stopDayflowFocus(uid, sessionOverride = null) {
   const endTime = Date.now();
   const durationSeconds = Math.max(1, Math.round((endTime - (session.startTime || endTime)) / 1000));
   const logId = `log_${endTime}_${Math.random().toString(36).slice(2, 7)}`;
+  const sessionDate = session.date || getLocalDateKey();
 
   await setDoc(doc(db, 'users', uid, 'timeLogs', logId), {
     id: logId,
-    date: session.date || getLocalDateKey(),
+    date: sessionDate,
     blockId: session.blockId || '',
     title: session.title || 'Foco no Project Hub',
     category: session.category || 'projetos',
@@ -275,6 +289,18 @@ export async function stopDayflowFocus(uid, sessionOverride = null) {
     durationSeconds,
     createdAt: endTime,
   });
+
+  if (session.blockId) {
+    const dayRef = doc(db, 'users', uid, 'days', sessionDate);
+    const daySnap = await getDoc(dayRef);
+    if (daySnap.exists() && Array.isArray(daySnap.data()?.blocks)) {
+      const nextStatus = markDone ? 'done' : 'pending';
+      const nextBlocks = daySnap.data().blocks.map((b) =>
+        b.id === session.blockId ? { ...b, status: nextStatus } : b
+      );
+      await setDoc(dayRef, { date: sessionDate, blocks: nextBlocks, updatedAt: Date.now() }, { merge: true });
+    }
+  }
 
   await deleteDoc(activeRef);
   return { durationSeconds, title: session.title };

@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('projectHub', {
 
   openVSCode: (projectPath) => ipcRenderer.invoke('actions:openVSCode', projectPath),
   openAntigravity: (projectPath) => ipcRenderer.invoke('actions:openAntigravity', projectPath),
+  openEditor: (projectPath, editorId) => ipcRenderer.invoke('actions:openEditor', projectPath, editorId),
+  detectEditors: (forceRefresh) => ipcRenderer.invoke('editors:detect', forceRefresh),
+  pickCustomEditorExe: () => ipcRenderer.invoke('editors:pickExe'),
   openTerminal: (projectPath, shellType) => ipcRenderer.invoke('actions:openTerminal', projectPath, shellType),
   openExplorer: (projectPath) => ipcRenderer.invoke('actions:openExplorer', projectPath),
   openUrl: (url) => ipcRenderer.invoke('actions:openUrl', url),
