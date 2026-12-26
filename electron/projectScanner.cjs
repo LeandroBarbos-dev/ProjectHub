@@ -210,6 +210,73 @@ function isProjectHubGitIgnored(projectPath) {
   }
 }
 
+function parseEnvKeys(filePath) {
+  try {
+    const content = fs.readFileSync(filePath, 'utf8');
+    const keys = [];
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const clean = line.startsWith('export ') ? line.slice(7).trim() : line;
+      const eqIdx = clean.indexOf('=');
+      if (eqIdx > 0) {
+        const key = clean.slice(0, eqIdx).trim();
+        if (key) keys.push(key);
+      }
+    }
+    return [...new Set(keys)];
+  } catch {
+    return [];
+  }
+}
+
+function isEnvFileGitIgnored(projectPath) {
+  const gitignorePath = path.join(projectPath, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) return false;
+  try {
+    const content = fs.readFileSync(gitignorePath, 'utf8');
+    return content.split(/\r?\n/).some((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return false;
+      return (
+        trimmed === '.env' ||
+        trimmed === '/.env' ||
+        trimmed === '.env*' ||
+        trimmed === '.env.*' ||
+        trimmed === '*.env'
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
+function detectEnvHealth(projectPath, entries, isGit) {
+  const exampleCandidates = ['.env.example', '.env.sample', '.env.template'];
+  const exampleEntry = entries.find((e) => e.isFile() && exampleCandidates.includes(e.name.toLowerCase()));
+  const envEntry = entries.find((e) => e.isFile() && e.name.toLowerCase() === '.env');
+  const hasEnv = Boolean(envEntry);
+  const hasExample = Boolean(exampleEntry);
+
+  let missingKeys = [];
+  if (hasExample) {
+    const exampleKeys = parseEnvKeys(path.join(projectPath, exampleEntry.name));
+    const envKeys = hasEnv ? new Set(parseEnvKeys(path.join(projectPath, envEntry.name))) : new Set();
+    missingKeys = exampleKeys.filter((k) => !envKeys.has(k));
+  }
+
+  const envNotIgnored = hasEnv && isGit ? !isEnvFileGitIgnored(projectPath) : false;
+
+  return {
+    hasEnv,
+    hasExample,
+    exampleFile: exampleEntry ? exampleEntry.name : '',
+    missingKeys,
+    missingCount: missingKeys.length,
+    envNotIgnored,
+  };
+}
+
 async function scanProjects(rootDir, metaMap = {}) {
   if (!rootDir || !fs.existsSync(rootDir)) {
     return [];
@@ -239,6 +306,10 @@ async function scanProjects(rootDir, metaMap = {}) {
       const hasReadme = entries.some((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
       const entryNamesLower = new Set(entries.map((e) => e.name.toLowerCase()));
       const needsNpmInstall = entryNamesLower.has('package.json') && !entryNamesLower.has('node_modules');
+      const hasPythonManifest = entryNamesLower.has('requirements.txt') || entryNamesLower.has('pyproject.toml');
+      const hasVenv = entryNamesLower.has('.venv') || entryNamesLower.has('venv');
+      const needsPythonDeps = hasPythonManifest && !hasVenv;
+      const envHealth = detectEnvHealth(fullPath, entries, git.isGit);
       const centralMeta = metaMap[folder.name] || {};
       const localMeta = readLocalProjectMeta(fullPath);
       const storageMode = centralMeta.storageMode || (localMeta ? 'local' : 'central');
@@ -270,12 +341,16 @@ async function scanProjects(rootDir, metaMap = {}) {
         primaryEditor: savedMeta.primaryEditor || '',
         secondaryEditor: savedMeta.secondaryEditor || '',
         stackCommands: Array.isArray(savedMeta.stackCommands) ? savedMeta.stackCommands : [],
+        linkedProjectIds: Array.isArray(savedMeta.linkedProjectIds) ? savedMeta.linkedProjectIds : [],
         tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
         links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
         notes: savedMeta.notes || '',
         mtimeMs,
         fileCount: entries.length,
         needsNpmInstall,
+        needsPythonDeps,
+        hasRequirementsTxt: entryNamesLower.has('requirements.txt'),
+        envHealth,
         git,
         hasReadme,
       };

@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('projectHub', {
 
   listActivePorts: () => ipcRenderer.invoke('system:listPorts'),
   killPortPid: (pid) => ipcRenderer.invoke('system:killPid', pid),
+  checkPortConflict: (projectId, command) => ipcRenderer.invoke('system:checkPortConflict', projectId, command),
+  waitForPort: (port, timeoutMs) => ipcRenderer.invoke('system:waitForPort', port, timeoutMs),
   showNotification: (title, body) => ipcRenderer.invoke('system:notify', title, body),
 
   listCustomTemplates: () => ipcRenderer.invoke('templates:list'),
@@ -42,6 +44,8 @@ contextBridge.exposeInMainWorld('projectHub', {
   readFilePreview: (filePath) => ipcRenderer.invoke('projects:readFilePreview', filePath),
   readEnvFile: (projectPath) => ipcRenderer.invoke('projects:readEnv', projectPath),
   saveEnvFile: (projectPath, content) => ipcRenderer.invoke('projects:saveEnv', projectPath, content),
+  syncEnvFromExample: (projectPath) => ipcRenderer.invoke('projects:syncEnvFromExample', projectPath),
+  ignoreEnvInGit: (projectPath) => ipcRenderer.invoke('projects:ignoreEnvInGit', projectPath),
   getDiskInfo: (projectPath) => ipcRenderer.invoke('projects:getDiskInfo', projectPath),
   cleanDepsDir: (projectPath, dirName) => ipcRenderer.invoke('projects:cleanDeps', projectPath, dirName),
   openFileExternal: (filePath) => ipcRenderer.invoke('actions:openExplorer', filePath),
@@ -67,6 +71,7 @@ contextBridge.exposeInMainWorld('projectHub', {
 
   startProcess: (projectId, projectPath, command) => ipcRenderer.invoke('runner:start', projectId, projectPath, command),
   stopProcess: (projectId) => ipcRenderer.invoke('runner:stop', projectId),
+  restartProcess: (projectId, projectPath, command) => ipcRenderer.invoke('runner:restart', projectId, projectPath, command),
   getRunningProcesses: () => ipcRenderer.invoke('runner:list'),
   onRunnerLog: (cb) => {
     const handler = (_e, data) => cb(data);
@@ -97,6 +102,10 @@ contextBridge.exposeInMainWorld('projectHub', {
   gitBranches: (projectPath) => ipcRenderer.invoke('git:branches', projectPath),
   gitCheckout: (projectPath, branch) => ipcRenderer.invoke('git:checkout', projectPath, branch),
   gitDiff: (projectPath) => ipcRenderer.invoke('git:diff', projectPath),
+  gitStashList: (projectPath) => ipcRenderer.invoke('git:stashList', projectPath),
+  gitStashSave: (projectPath, message, includeUntracked) => ipcRenderer.invoke('git:stashSave', projectPath, message, includeUntracked),
+  gitStashApply: (projectPath, ref, pop) => ipcRenderer.invoke('git:stashApply', projectPath, ref, pop),
+  gitStashDrop: (projectPath, ref) => ipcRenderer.invoke('git:stashDrop', projectPath, ref),
   gitFetch: (projectPath) => ipcRenderer.invoke('git:fetch', projectPath),
   gitFetchAll: () => ipcRenderer.invoke('git:fetchAll'),
   gitPull: (projectPath) => ipcRenderer.invoke('git:pull', projectPath),

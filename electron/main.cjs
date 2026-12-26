@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, protocol, net, Tray, Menu, globalShortcut, nativeImage, Notification } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const http = require('http');
+const nodeNet = require('net');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -702,6 +703,8 @@ app.whenReady().then(() => {
       autoLaunch: Boolean(saved.autoLaunch),
       dayflowAutoFocus: Boolean(saved.dayflowAutoFocus),
       snippets: Array.isArray(saved.snippets) ? saved.snippets : null,
+      ignoredPortProcesses: Array.isArray(saved.ignoredPortProcesses) ? saved.ignoredPortProcesses : [],
+      routines: Array.isArray(saved.routines) ? saved.routines : [],
       githubToken: saved.githubToken || '',
       githubUser: saved.githubUser || '',
     };
@@ -1194,52 +1197,158 @@ app.whenReady().then(() => {
     return { ok: true, cloned, pulled, failed };
   });
 
-  // Port Killer (Windows netstat + tasklist)
+  // Port Killer & Port Conflict / Wait Helpers
+  const getTcpListeningEntries = async () => {
+    const [netRes, taskRes] = await Promise.all([
+      execFileAsync('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 5000 }),
+      execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 5000 }),
+    ]);
+    const pidNames = {};
+    for (const line of taskRes.stdout.split(/\r?\n/)) {
+      const m = line.match(/^"([^"]+)","(\d+)"/);
+      if (m) pidNames[m[2]] = m[1];
+    }
+
+    const metaMap = readJsonStore('projects-meta.json', {});
+    const hubByPort = new Map();
+    const hubByPid = new Map();
+    for (const [procId, entry] of runningProcesses.entries()) {
+      const baseId = procId.split('::')[0];
+      const meta = metaMap[baseId] || {};
+      const info = {
+        projectId: baseId,
+        projectName: meta.displayName || baseId,
+        command: entry.command || '',
+      };
+      if (entry.detectedPort) hubByPort.set(entry.detectedPort, info);
+      if (entry.pid) hubByPid.set(String(entry.pid), info);
+    }
+
+    const devPorts = new Set([
+      3000, 3001, 3002, 3306, 4000, 4173, 4200, 4321, 5000, 5001, 5173, 5174, 5175,
+      5432, 5500, 5555, 6379, 7000, 8000, 8001, 8080, 8081, 8088, 8443, 8888, 9000, 9090, 27017,
+    ]);
+    const devProcessPattern = /^(node|python|pythonw|uvicorn|gunicorn|java|javaw|go|cargo|dotnet|ruby|php|php-cgi|docker|com\.docker|postgres|mysqld|mariadbd|mongod|redis-server|nginx|caddy|bun|deno|esbuild|vite|electron|wslrelay)(\.exe)?$/i;
+    const systemProcessPattern = /^(system|idle|svchost|lsass|services|wininit|spoolsv|smss|csrss|dwm|fontdrvhost|searchhost|runtimebroker|taskhostw|sihost|ctfmon|dllhost|dashost|conhost|msdtc|winlogon)(\.exe)?$/i;
+
+    const seen = new Set();
+    const ports = [];
+    for (const line of netRes.stdout.split(/\r?\n/)) {
+      if (!line.includes('LISTENING')) continue;
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 5) continue;
+      const localAddr = parts[1];
+      const pid = parts[4];
+      const portMatch = localAddr.match(/:(\d+)$/);
+      if (!portMatch) continue;
+      const port = parseInt(portMatch[1], 10);
+      if (port < 1024 || port === 41731) continue;
+      const key = `${port}-${pid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const processName = pidNames[pid] || 'Desconhecido';
+      const hubMatch = hubByPort.get(port) || hubByPid.get(pid) || null;
+      const isDevRuntime = devProcessPattern.test(processName);
+      const isSystemProc = systemProcessPattern.test(processName) || Number(pid) <= 4;
+
+      let category = 'system';
+      if (hubMatch) {
+        category = 'hub';
+      } else if (!isSystemProc && (isDevRuntime || (devPorts.has(port) && port < 49152))) {
+        category = 'dev';
+      }
+
+      ports.push({
+        port,
+        pid,
+        processName,
+        category,
+        projectId: hubMatch ? hubMatch.projectId : '',
+        projectName: hubMatch ? hubMatch.projectName : '',
+      });
+    }
+
+    const categoryRank = { hub: 0, dev: 1, system: 2 };
+    ports.sort((a, b) => {
+      const ca = categoryRank[a.category] ?? 2;
+      const cb = categoryRank[b.category] ?? 2;
+      if (ca !== cb) return ca - cb;
+      return a.port - b.port;
+    });
+    return ports;
+  };
+
+  const extractTargetPort = (projectId, command) => {
+    const cmd = String(command || '');
+    const explicitMatch =
+      cmd.match(/(?:--port|-p|PORT\s*=)\s*([1-9]\d{2,4})\b/i) ||
+      cmd.match(/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):([1-9]\d{2,4})\b/i);
+    if (explicitMatch) {
+      const p = parseInt(explicitMatch[1], 10);
+      if (p >= 1024 && p <= 65535) return p;
+    }
+    const baseId = String(projectId || '').split('::')[0];
+    const portCache = readJsonStore('project-ports.json', {});
+    return portCache[baseId] || null;
+  };
+
+  const isPortAcceptingTcp = (port) =>
+    new Promise((resolve) => {
+      const socket = new nodeNet.Socket();
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        resolve(ok);
+      };
+      socket.setTimeout(350);
+      socket.once('connect', () => done(true));
+      socket.once('timeout', () => done(false));
+      socket.once('error', () => done(false));
+      socket.connect(port, '127.0.0.1');
+    });
+
   ipcMain.handle('system:listPorts', async () => {
     try {
-      const [netRes, taskRes] = await Promise.all([
-        execFileAsync('netstat', ['-ano', '-p', 'TCP'], { windowsHide: true, timeout: 5000 }),
-        execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 5000 }),
-      ]);
-      const pidNames = {};
-      for (const line of taskRes.stdout.split(/\r?\n/)) {
-        const m = line.match(/^"([^"]+)","(\d+)"/);
-        if (m) pidNames[m[2]] = m[1];
-      }
-
-      const seen = new Set();
-      const ports = [];
-      for (const line of netRes.stdout.split(/\r?\n/)) {
-        if (!line.includes('LISTENING')) continue;
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 5) continue;
-        const localAddr = parts[1];
-        const pid = parts[4];
-        const portMatch = localAddr.match(/:(\d+)$/);
-        if (!portMatch) continue;
-        const port = parseInt(portMatch[1], 10);
-        if (port < 1024 || port === 41731) continue;
-        const key = `${port}-${pid}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        ports.push({
-          port,
-          pid,
-          processName: pidNames[pid] || 'Desconhecido',
-        });
-      }
-
-      const devPorts = new Set([3000, 3001, 4000, 4200, 5000, 5173, 5174, 5500, 8000, 8080, 8081, 8888, 9000]);
-      ports.sort((a, b) => {
-        const da = devPorts.has(a.port) ? 0 : 1;
-        const db = devPorts.has(b.port) ? 0 : 1;
-        if (da !== db) return da - db;
-        return a.port - b.port;
-      });
-      return { ok: true, ports: ports.slice(0, 40) };
+      const ports = await getTcpListeningEntries();
+      return { ok: true, ports: ports.slice(0, 120) };
     } catch (err) {
       return { ok: false, ports: [], error: err.message };
     }
+  });
+
+  ipcMain.handle('system:checkPortConflict', async (_event, projectId, command) => {
+    try {
+      const targetPort = extractTargetPort(projectId, command);
+      if (!targetPort) return { conflict: false, port: null };
+      const ports = await getTcpListeningEntries();
+      const baseId = String(projectId || '').split('::')[0];
+      const match = ports.find((p) => p.port === targetPort && p.projectId !== baseId);
+      if (!match) return { conflict: false, port: targetPort };
+      return {
+        conflict: true,
+        port: targetPort,
+        pid: match.pid,
+        processName: match.processName,
+        projectName: match.projectName || '',
+      };
+    } catch {
+      return { conflict: false, port: null };
+    }
+  });
+
+  ipcMain.handle('system:waitForPort', async (_event, port, timeoutMs = 15000) => {
+    const p = parseInt(port, 10);
+    if (!p || p < 1 || p > 65535) return { ready: false };
+    const deadline = Date.now() + Math.min(Math.max(Number(timeoutMs) || 15000, 1000), 60000);
+    while (Date.now() < deadline) {
+      const ok = await isPortAcceptingTcp(p);
+      if (ok) return { ready: true, port: p };
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return { ready: false, port: p };
   });
 
   ipcMain.handle('system:killPid', async (_event, pid) => {
@@ -1432,6 +1541,76 @@ app.whenReady().then(() => {
     try {
       fs.writeFileSync(path.join(projectPath, '.env'), content, 'utf8');
       return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('projects:syncEnvFromExample', (_event, projectPath) => {
+    try {
+      const candidates = ['.env.example', '.env.sample', '.env.template'];
+      const files = fs.readdirSync(projectPath);
+      const exampleName = files.find((f) => candidates.includes(f.toLowerCase()));
+      if (!exampleName) {
+        return { ok: false, error: 'Nenhum arquivo .env.example encontrado.' };
+      }
+
+      const exampleRaw = fs.readFileSync(path.join(projectPath, exampleName), 'utf8');
+      const envPath = path.join(projectPath, '.env');
+      const currentRaw = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+
+      const existingKeys = new Set();
+      for (const rawLine of currentRaw.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const clean = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+        const eqIdx = clean.indexOf('=');
+        if (eqIdx > 0) existingKeys.add(clean.slice(0, eqIdx).trim());
+      }
+
+      const linesToAdd = [];
+      const addedKeys = [];
+      for (const rawLine of exampleRaw.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const clean = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+        const eqIdx = clean.indexOf('=');
+        if (eqIdx > 0) {
+          const key = clean.slice(0, eqIdx).trim();
+          const val = clean.slice(eqIdx + 1);
+          if (key && !existingKeys.has(key)) {
+            existingKeys.add(key);
+            addedKeys.push(key);
+            linesToAdd.push(`${key}=${val}`);
+          }
+        }
+      }
+
+      if (addedKeys.length === 0) {
+        return { ok: true, addedKeys: [], content: currentRaw };
+      }
+
+      const base = currentRaw.replace(/\s+$/, '');
+      const nextContent = (base ? `${base}\n` : '') + linesToAdd.join('\n') + '\n';
+      fs.writeFileSync(envPath, nextContent, 'utf8');
+      return { ok: true, addedKeys, content: nextContent };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('projects:ignoreEnvInGit', (_event, projectPath) => {
+    try {
+      const gitignorePath = path.join(projectPath, '.gitignore');
+      const current = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
+      const already = current.split(/\r?\n/).some((line) => {
+        const t = line.trim();
+        return t === '.env' || t === '/.env' || t === '.env*' || t === '.env.*' || t === '*.env';
+      });
+      if (already) return { ok: true, already: true };
+      const prefix = current && !current.endsWith('\n') ? '\n' : '';
+      fs.writeFileSync(gitignorePath, `${current}${prefix}.env\n`, 'utf8');
+      return { ok: true, already: false };
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -1805,7 +1984,7 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
-  ipcMain.handle('runner:start', (_event, projectId, projectPath, command) => {
+  const startRunnerProcess = (projectId, projectPath, command) => {
     if (!command || !command.trim()) return { ok: false, error: 'Comando vazio' };
     if (runningProcesses.has(projectId)) {
       return { ok: false, error: 'Já existe um processo rodando para este projeto.' };
@@ -1817,7 +1996,7 @@ app.whenReady().then(() => {
       windowsHide: true,
     });
 
-    const entry = { child, command, logs: [`$ ${command}\n`], detectedUrl: null };
+    const entry = { child, pid: child.pid, projectPath, command, logs: [`$ ${command}\n`], detectedUrl: null, detectedPort: null };
     runningProcesses.set(projectId, entry);
 
     const stripAnsi = (str) => str.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
@@ -1833,6 +2012,18 @@ app.whenReady().then(() => {
         const match = clean.match(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+(?:\/[^\s"'<>]*)?/i);
         if (match) {
           entry.detectedUrl = match[0].replace('0.0.0.0', 'localhost').replace(/[.,;)]+$/, '');
+          try {
+            const parsedPort = parseInt(new URL(entry.detectedUrl).port, 10);
+            if (parsedPort) {
+              entry.detectedPort = parsedPort;
+              const baseId = String(projectId).split('::')[0];
+              const portCache = readJsonStore('project-ports.json', {});
+              if (portCache[baseId] !== parsedPort) {
+                portCache[baseId] = parsedPort;
+                writeJsonStore('project-ports.json', portCache);
+              }
+            }
+          } catch {}
           broadcastToWindows('runner:status', {
             projectId,
             running: true,
@@ -1857,17 +2048,37 @@ app.whenReady().then(() => {
 
     broadcastToWindows('runner:status', { projectId, running: true, command });
     return { ok: true };
-  });
+  };
 
-  ipcMain.handle('runner:stop', (_event, projectId) => {
+  const stopRunnerProcess = (projectId) => {
     const entry = runningProcesses.get(projectId);
-    if (!entry) return { ok: false };
+    if (!entry) return false;
     try {
       spawn('taskkill', ['/pid', String(entry.child.pid), '/f', '/t'], { windowsHide: true });
     } catch {
       entry.child.kill();
     }
-    return { ok: true };
+    return true;
+  };
+
+  ipcMain.handle('runner:start', (_event, projectId, projectPath, command) => {
+    return startRunnerProcess(projectId, projectPath, command);
+  });
+
+  ipcMain.handle('runner:stop', (_event, projectId) => {
+    return { ok: stopRunnerProcess(projectId) };
+  });
+
+  ipcMain.handle('runner:restart', async (_event, projectId, projectPath, command) => {
+    if (runningProcesses.has(projectId)) {
+      stopRunnerProcess(projectId);
+      const deadline = Date.now() + 3000;
+      while (runningProcesses.has(projectId) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      runningProcesses.delete(projectId);
+    }
+    return startRunnerProcess(projectId, projectPath, command);
   });
 
   ipcMain.handle('runner:list', () => {
@@ -1905,6 +2116,50 @@ app.whenReady().then(() => {
     const res = await runGitCommand(projectPath, ['diff']);
     const text = res.ok ? res.output : '';
     return { ok: res.ok, diff: text.slice(0, 40000) };
+  });
+
+  ipcMain.handle('git:stashList', async (_event, projectPath) => {
+    try {
+      const { stdout } = await execFileAsync('git', ['stash', 'list', '--format=%gd|%gs|%cr'], {
+        cwd: projectPath,
+        timeout: 10000,
+        windowsHide: true,
+      });
+      const stashes = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [ref, ...rest] = line.split('|');
+          const timeAgo = rest.length > 1 ? rest.pop() : '';
+          const message = rest.join('|');
+          return { ref, message, timeAgo };
+        });
+      return { ok: true, stashes };
+    } catch (err) {
+      return { ok: false, stashes: [], output: err.message };
+    }
+  });
+
+  ipcMain.handle('git:stashSave', (_event, projectPath, message, includeUntracked = true) => {
+    const args = ['stash', 'push'];
+    if (includeUntracked) args.push('-u');
+    if (message && message.trim()) {
+      args.push('-m', message.trim());
+    }
+    return runGitCommand(projectPath, args);
+  });
+
+  ipcMain.handle('git:stashApply', (_event, projectPath, ref, pop = false) => {
+    const args = ['stash', pop ? 'pop' : 'apply'];
+    if (ref) args.push(ref);
+    return runGitCommand(projectPath, args);
+  });
+
+  ipcMain.handle('git:stashDrop', (_event, projectPath, ref) => {
+    const args = ['stash', 'drop'];
+    if (ref) args.push(ref);
+    return runGitCommand(projectPath, args);
   });
 
   ipcMain.handle('git:fetch', (_event, projectPath) => runGitCommand(projectPath, ['fetch']));
