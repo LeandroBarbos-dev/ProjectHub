@@ -959,13 +959,15 @@ app.whenReady().then(() => {
 
   ipcMain.handle('app:checkUpdates', async () => {
     const currentVersion = app.getVersion();
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ProjectHub-Updater',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
     try {
-      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'ProjectHub-Updater',
-        },
-      });
+      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, { headers });
       if (res.status === 404) {
         return { ok: true, hasUpdate: false, currentVersion, message: 'Nenhuma release publicada ainda.' };
       }
