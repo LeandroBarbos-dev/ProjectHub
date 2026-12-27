@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import EmbeddedTerminal from './EmbeddedTerminal.jsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import hljs from 'highlight.js/lib/core';
@@ -60,6 +61,7 @@ import {
   ArrowUpFromLine,
   Bookmark,
   BookOpen,
+  Box,
   CheckSquare,
   ChevronDown,
   ChevronUp,
@@ -89,6 +91,7 @@ import {
   List,
   Maximize2,
   Minimize2,
+  MoreVertical,
   Palette,
   Pencil,
   PictureInPicture2,
@@ -135,10 +138,54 @@ const BANNER_PRESETS = [
 const APP_THEMES = [
   { id: 'dark', label: 'Obsidian (Escuro)', color: '#0b0e14' },
   { id: 'midnight', label: 'Midnight Indigo', color: '#070b18' },
+  { id: 'dracula', label: 'Dracula Violet', color: '#13111c' },
   { id: 'emerald', label: 'Deep Emerald', color: '#05110e' },
+  { id: 'cyber', label: 'Cyber Cyan', color: '#061218' },
+  { id: 'amber', label: 'Sunset Amber', color: '#140d07' },
+  { id: 'nord', label: 'Nordic Slate', color: '#111824' },
   { id: 'rose', label: 'Rose Noir', color: '#14080e' },
   { id: 'light', label: 'Claro (Light)', color: '#f1f5f9' },
+  { id: 'latte', label: 'Latte Cream (Claro)', color: '#faf6f0' },
+  { id: 'custom', label: 'Personalizado', color: 'linear-gradient(135deg, #6366f1, #ec4899)' },
 ];
+
+const DEFAULT_CUSTOM_THEME = {
+  base: 'dark',
+  bg: '#0d1117',
+  card: '#161b22',
+  accent: '#58a6ff',
+};
+
+const THEME_DEFAULT_ACCENTS = {
+  dark: '#6366f1',
+  midnight: '#3b82f6',
+  dracula: '#a855f7',
+  emerald: '#10b981',
+  cyber: '#06b6d4',
+  amber: '#f59e0b',
+  nord: '#38bdf8',
+  rose: '#f43f5e',
+  light: '#6366f1',
+  latte: '#d97706',
+};
+
+function getContrastTextColor(hex) {
+  if (!hex || typeof hex !== 'string') return '#ffffff';
+  let clean = hex.trim().replace(/^#/, '');
+  if (clean.length === 3) {
+    clean = clean
+      .split('')
+      .map((c) => c + c)
+      .join('');
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#ffffff';
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const toLinear = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return lum > 0.36 ? '#0f172a' : '#ffffff';
+}
 
 const PROJECT_TEMPLATES = [
   { id: 'empty', label: 'Pasta vazia' },
@@ -365,6 +412,7 @@ export default function App() {
   const [appSettings, setAppSettings] = useState({
     theme: 'dark',
     accentColor: '',
+    customTheme: DEFAULT_CUSTOM_THEME,
     wallpaper: '',
     recentWallpapers: [],
     wallpaperBlur: 8,
@@ -393,6 +441,7 @@ export default function App() {
     snippets: null,
     ignoredPortProcesses: [],
     routines: [],
+    aiHandoffInstructions: '',
     githubToken: '',
     githubUser: '',
     workspaces: [],
@@ -450,11 +499,15 @@ export default function App() {
   const [snippetTargetProjId, setSnippetTargetProjId] = useState('');
   const [newSnippet, setNewSnippet] = useState({ title: '', category: 'Git', command: '' });
 
-  // Activity Heatmap Modal state
+  // Activity Heatmap & Time Tracking Modal state
   const [showActivityModal, setShowActivityModal] = useState(false);
   const [activityData, setActivityData] = useState(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityOnlyMine, setActivityOnlyMine] = useState(true);
+  const [activityModalTab, setActivityModalTab] = useState('commits'); // commits | time
+  const [timeReportDays, setTimeReportDays] = useState(30);
+  const [timeReport, setTimeReport] = useState({ totalRunnerSeconds: 0, runnerByProject: {} });
+  const [consoleSubTab, setConsoleSubTab] = useState('runner'); // runner | pty
 
   // Dayflow Integration state
   const [dayflowUser, setDayflowUser] = useState(null);
@@ -464,6 +517,7 @@ export default function App() {
     todayMinutes: 0,
     todayLogsCount: 0,
     todayLogs: [],
+    recentLogs: [],
     dayBlocks: [],
     goals: [],
     notes: [],
@@ -497,6 +551,10 @@ export default function App() {
   const [portsAutoRefresh, setPortsAutoRefresh] = useState(false);
   const [portsShowIgnored, setPortsShowIgnored] = useState(false);
   const [openScriptsMenuId, setOpenScriptsMenuId] = useState(null);
+  const [openCardMenuId, setOpenCardMenuId] = useState(null);
+  const [editModalTab, setEditModalTab] = useState('visual'); // visual | exec
+  const [ghHealthMap, setGhHealthMap] = useState({});
+  const [dockerState, setDockerState] = useState({ loading: false, busy: false, available: true, services: [], error: '' });
   const [portConflictModal, setPortConflictModal] = useState(null);
   const [showRoutinesModal, setShowRoutinesModal] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState(null);
@@ -547,26 +605,74 @@ export default function App() {
 
   const [toast, setToast] = useState('');
   const searchRef = useRef(null);
+  const deepLinkRef = useRef(null);
+  const ghLastFetchRef = useRef(0);
+  const routineCancelRef = useRef(false);
 
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast((prev) => (prev === msg ? '' : prev)), 3000);
   };
 
+  const loadGitHubHealthForProjects = async (projectsList, forceRefresh = false) => {
+    const now = Date.now();
+    if (!forceRefresh && now - ghLastFetchRef.current < 60 * 1000) return;
+    const targets = (projectsList || [])
+      .filter((p) => !p.archived && p.git?.remoteUrl && p.git.remoteUrl.toLowerCase().includes('github.com'))
+      .map((p) => ({ id: p.id, remoteUrl: p.git.remoteUrl }));
+    if (targets.length === 0) return;
+    ghLastFetchRef.current = now;
+    const res = await window.projectHub.getGitHubBatchHealth(targets, forceRefresh);
+    if (res?.ok && res.results) {
+      setGhHealthMap((prev) => ({ ...prev, ...res.results }));
+    }
+  };
+
+  const refreshDockerStatus = async (projectPath) => {
+    setDockerState((prev) => ({ ...prev, loading: true, error: '' }));
+    const res = await window.projectHub.dockerComposeStatus(projectPath);
+    setDockerState({
+      loading: false,
+      busy: false,
+      available: res?.available !== false,
+      services: res?.services || [],
+      error: res?.error || '',
+    });
+  };
+
+  const handleDockerAction = async (project, action) => {
+    if (!project) return;
+    setDockerState((prev) => ({ ...prev, busy: true }));
+    showToast(`Executando docker compose ${action} em ${project.displayName}...`);
+    const res = await window.projectHub.dockerComposeAction(project.path, action);
+    setDockerState((prev) => ({ ...prev, busy: false }));
+    if (res?.ok) {
+      showToast(`Docker ${action} concluído!`);
+      await refreshDockerStatus(project.path);
+    } else {
+      showToast(res?.error || `Erro ao executar Docker ${action}`);
+    }
+  };
+
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [scanRes, settingsRes] = await Promise.all([
+      const [scanRes, settingsRes, timeRes] = await Promise.all([
         window.projectHub.scanProjects(),
         window.projectHub.getSettings(),
+        window.projectHub.getProjectTimeReport(30).catch(() => ({ totalRunnerSeconds: 0, runnerByProject: {} })),
       ]);
       setRootDir(scanRes.rootDir);
       setProjects(scanRes.projects);
       setAppSettings(settingsRes);
+      if (timeRes) setTimeReport(timeRes);
       setDetailsProject((prev) => {
         if (!prev) return null;
         return scanRes.projects.find((p) => p.id === prev.id) || prev;
       });
+      if (settingsRes?.githubToken) {
+        loadGitHubHealthForProjects(scanRes.projects, false);
+      }
     } catch (err) {
       showToast(`Erro ao ler projetos: ${err.message}`);
     } finally {
@@ -632,6 +738,10 @@ export default function App() {
       setDayflowUser(user || null);
     });
 
+    const unsubDeepLink = window.projectHub.onDeepLink((dl) => {
+      deepLinkRef.current?.(dl);
+    });
+
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -653,9 +763,13 @@ export default function App() {
         setShowRoutinesModal(false);
         setPortConflictModal(null);
         setOpenScriptsMenuId(null);
+        setOpenCardMenuId(null);
       }
     };
-    const onDocClick = () => setOpenScriptsMenuId(null);
+    const onDocClick = () => {
+      setOpenScriptsMenuId(null);
+      setOpenCardMenuId(null);
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('click', onDocClick);
     return () => {
@@ -666,6 +780,7 @@ export default function App() {
       unsubChanged();
       unsubPalette();
       unsubDayflowAuth();
+      unsubDeepLink();
       unsubUpdater();
     };
   }, []);
@@ -906,14 +1021,17 @@ export default function App() {
 
   const handleStopRoutine = async (routine) => {
     if (!routine) return;
+    routineCancelRef.current = true;
     const ids = [...new Set((routine.steps || []).map((s) => s.projectId))];
     await Promise.all(ids.map((id) => window.projectHub.stopProcess(id)));
+    setRoutineProgress(null);
     if (activeRoutineId === routine.id) setActiveRoutineId('');
     showToast(`Parando todos os processos da rotina "${routine.name}"...`);
   };
 
   const handleRunRoutine = async (routine) => {
     if (!routine?.steps?.length) return;
+    routineCancelRef.current = false;
     const projectById = new Map(projects.map((p) => [p.id, p]));
     setActiveRoutineId(routine.id);
     setRoutineProgress({
@@ -938,6 +1056,7 @@ export default function App() {
     }
 
     for (let i = 0; i < routine.steps.length; i += 1) {
+      if (routineCancelRef.current) break;
       const step = routine.steps[i];
       const proj = projectById.get(step.projectId);
       if (!proj) continue;
@@ -951,12 +1070,13 @@ export default function App() {
       });
 
       const listNow = await window.projectHub.getRunningProcesses();
+      if (routineCancelRef.current) break;
       if (!listNow[proj.id]?.running) {
         setRunnerLogs((prev) => ({ ...prev, [proj.id]: '' }));
         await window.projectHub.startProcess(proj.id, proj.path, step.command);
       }
 
-      if (step.waitPort) {
+      if (step.waitPort && !routineCancelRef.current) {
         const portNum = parseInt(step.waitPort, 10);
         if (portNum > 0) {
           setRoutineProgress({
@@ -970,11 +1090,11 @@ export default function App() {
         }
       }
 
-      if (step.waitMs > 0) {
+      if (step.waitMs > 0 && !routineCancelRef.current) {
         await new Promise((r) => setTimeout(r, step.waitMs));
       }
 
-      if (step.openUrl) {
+      if (step.openUrl && !routineCancelRef.current) {
         const refreshed = await window.projectHub.getRunningProcesses();
         const url = refreshed[proj.id]?.detectedUrl || (step.waitPort ? `http://localhost:${step.waitPort}` : '');
         if (url) window.projectHub.openUrl(url);
@@ -982,8 +1102,62 @@ export default function App() {
     }
 
     setRoutineProgress(null);
-    showToast(`Rotina "${routine.name}" iniciada!`);
+    if (!routineCancelRef.current) {
+      showToast(`Rotina "${routine.name}" iniciada!`);
+    }
   };
+
+  const handleDeepLink = (dl) => {
+    if (!dl?.action) return;
+    const targetLower = String(dl.target || '').toLowerCase();
+    if (dl.action === 'ports') {
+      openPortsModal();
+      return;
+    }
+    if (dl.action === 'routines') {
+      setShowRoutinesModal(true);
+      return;
+    }
+    if (dl.action === 'routine') {
+      const rtn = (appSettings.routines || []).find(
+        (r) => r.id.toLowerCase() === targetLower || r.name.toLowerCase() === targetLower
+      );
+      if (rtn) {
+        setShowRoutinesModal(true);
+        handleRunRoutine(rtn);
+      } else {
+        showToast(`Rotina não encontrada para deep link: ${dl.target}`);
+      }
+      return;
+    }
+    if (dl.action === 'open' || dl.action === 'run') {
+      const proj = projects.find(
+        (p) =>
+          p.id.toLowerCase() === targetLower ||
+          p.folderName.toLowerCase() === targetLower ||
+          p.displayName.toLowerCase() === targetLower
+      );
+      if (!proj) {
+        showToast(`Projeto não encontrado para deep link: ${dl.target}`);
+        return;
+      }
+      if (dl.action === 'run') {
+        openDetails(proj, 'console');
+        handleToggleServer(proj);
+      } else {
+        openDetails(proj, 'overview');
+      }
+    }
+  };
+
+  deepLinkRef.current = handleDeepLink;
+
+  useEffect(() => {
+    if (loading) return;
+    window.projectHub.consumePendingDeepLink().then((dl) => {
+      if (dl) deepLinkRef.current?.(dl);
+    });
+  }, [loading]);
 
   const handleRestartRoutine = async (routine) => {
     if (!routine) return;
@@ -1028,6 +1202,7 @@ export default function App() {
   const openDetails = async (project, initialTab = 'overview') => {
     setDetailsProject(project);
     setDetailsTab(initialTab);
+    setConsoleSubTab('runner');
     setNewTaskText('');
     setNewLinkLabel('');
     setNewLinkUrl('');
@@ -1050,6 +1225,11 @@ export default function App() {
 
     if (project.git?.isGit) {
       refreshGitDetails(project.path);
+    }
+    if (project.hasCompose) {
+      refreshDockerStatus(project.path);
+    } else {
+      setDockerState({ loading: false, busy: false, available: true, services: [], error: '' });
     }
 
     loadExplorerDir(project.path);
@@ -1352,11 +1532,15 @@ export default function App() {
     }
   };
 
-  const openActivityModal = async (onlyMine = activityOnlyMine) => {
+  const openActivityModal = async (onlyMine = activityOnlyMine, days = timeReportDays) => {
     setShowActivityModal(true);
     setActivityLoading(true);
-    const data = await window.projectHub.gitActivity(onlyMine);
+    const [data, report] = await Promise.all([
+      window.projectHub.gitActivity(onlyMine),
+      window.projectHub.getProjectTimeReport(days).catch(() => ({ totalRunnerSeconds: 0, runnerByProject: {} })),
+    ]);
     setActivityData(data);
+    if (report) setTimeReport(report);
     setActivityLoading(false);
   };
 
@@ -1525,6 +1709,51 @@ export default function App() {
     showToast('Resumo "Onde eu parei" copiado para a área de transferência!');
   };
 
+  const handleRefreshAiKit = async (project) => {
+    if (!project) return;
+    const res = await window.projectHub.refreshAiKit(project.id);
+    if (res?.ok) {
+      await loadAll();
+      showToast('Kit IA (.projecthub/AI_GUIDE.md + handoff.cjs) gerado/atualizado!');
+    } else {
+      showToast(res?.error || 'Erro ao gerar Kit IA.');
+    }
+  };
+
+  const handleCopyAiEndPrompt = async (project) => {
+    if (!project) return;
+    const customRules =
+      (appSettings.aiHandoffInstructions || '').trim() ||
+      'Responda em português, seja objetivo no resumo do que foi implementado, liste 2 a 4 próximos passos práticos e registre se os testes/builds passaram.';
+    const cmdHint = project.hasAiHandoffScript
+      ? 'node .projecthub/handoff.cjs --summary "RESUMO" --next "PASSO 1" --next "PASSO 2" --agent "Antigravity"'
+      : 'atualize o campo "aiHandoff" em .projecthub/project.json (veja .projecthub/AI_GUIDE.md)';
+    const prompt = [
+      `Antes de encerrar esta sessão no projeto "${project.displayName}", registre onde paramos para o Project Hub:`,
+      project.hasAiHandoffScript ? `- Rode no terminal: \`${cmdHint}\`` : `- ${cmdHint}`,
+      `- Se você concluiu alguma tarefa de \`.projecthub/project.json\`, marque \`done: true\` (ou use \`--done-task "trecho"\`).`,
+      `- Instruções personalizadas: ${customRules}`,
+    ].join('\n');
+    await navigator.clipboard.writeText(prompt);
+    showToast('Prompt de encerramento para IA copiado!');
+  };
+
+  const handlePromoteNextStepToTask = async (project, stepText) => {
+    if (!project || !stepText?.trim()) return;
+    const existing = project.tasks || [];
+    if (existing.some((t) => t.text.trim().toLowerCase() === stepText.trim().toLowerCase())) {
+      showToast('Essa tarefa já está no checklist.');
+      return;
+    }
+    const nextTasks = [
+      ...existing,
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: stepText.trim(), done: false },
+    ];
+    await window.projectHub.saveProjectMeta(project.id, { tasks: nextTasks });
+    await loadAll();
+    showToast('Adicionado ao checklist!');
+  };
+
   const handleCreateProject = async (e) => {
     e.preventDefault();
     setCreatingProj(true);
@@ -1641,12 +1870,44 @@ export default function App() {
     document.documentElement.style.background = 'transparent';
   }, []);
 
-  const shellClass = `app-shell theme-${appSettings.theme || 'dark'} font-${appSettings.fontPreset || 'system'} ${
+  const activeTheme = appSettings.theme || 'dark';
+  const ct = appSettings.customTheme || DEFAULT_CUSTOM_THEME;
+  const isLightThemeBase =
+    activeTheme === 'light' ||
+    activeTheme === 'latte' ||
+    (activeTheme === 'custom' && ct.base === 'light');
+
+  const shellClass = `app-shell theme-${activeTheme} ${isLightThemeBase && activeTheme !== 'light' ? 'theme-light' : ''} font-${appSettings.fontPreset || 'system'} ${
     appSettings.wallpaper && !isVideoWall ? 'has-wallpaper' : ''
   } ${isGlass ? 'has-glass' : ''}`;
+
+  const customThemeVars =
+    activeTheme === 'custom'
+      ? {
+          '--bg': ct.bg || DEFAULT_CUSTOM_THEME.bg,
+          '--bg-gradient': `radial-gradient(ellipse 80% 55% at 15% -10%, color-mix(in srgb, ${ct.accent || '#58a6ff'} 24%, transparent), transparent 60%), linear-gradient(160deg, ${ct.bg || '#0d1117'} 0%, color-mix(in srgb, ${ct.card || '#161b22'} 65%, ${ct.bg || '#0d1117'}) 100%)`,
+          '--bg-elevated': ct.card || DEFAULT_CUSTOM_THEME.card,
+          '--bg-card': ct.card || DEFAULT_CUSTOM_THEME.card,
+          '--bg-card-hover': `color-mix(in srgb, ${ct.card || '#161b22'} 88%, ${isLightThemeBase ? '#0f172a' : '#ffffff'})`,
+          '--bg-input': `color-mix(in srgb, ${ct.bg || '#0d1117'} 75%, ${ct.card || '#161b22'})`,
+          '--accent': ct.accent || DEFAULT_CUSTOM_THEME.accent,
+          '--scroll-track': ct.bg || DEFAULT_CUSTOM_THEME.bg,
+          '--scroll-thumb': `color-mix(in srgb, ${ct.accent || '#58a6ff'} 42%, transparent)`,
+          '--scroll-thumb-hover': `color-mix(in srgb, ${ct.accent || '#58a6ff'} 78%, transparent)`,
+        }
+      : {};
+
+  const effectiveAccent =
+    appSettings.accentColor ||
+    (activeTheme === 'custom' ? ct.accent : THEME_DEFAULT_ACCENTS[activeTheme]) ||
+    '#6366f1';
+  const accentContrast = getContrastTextColor(effectiveAccent);
+
   const shellStyle = {
+    ...customThemeVars,
     ...(appSettings.wallpaper && !isVideoWall ? { backgroundImage: `url("${appSettings.wallpaper}")` } : {}),
     ...(appSettings.accentColor ? { '--accent': appSettings.accentColor } : {}),
+    '--accent-contrast': accentContrast,
     '--wallpaper-blur': `${appSettings.wallpaperBlur ?? 8}px`,
     '--wallpaper-overlay': `${(appSettings.wallpaperOpacity ?? 72) / 100}`,
     '--glass-opacity': `${(appSettings.glassOpacity ?? 45) / 100}`,
@@ -1688,22 +1949,15 @@ export default function App() {
           )}
           <button
             className="titlebar-util-btn"
-            onClick={() => setShowRoutinesModal(true)}
-            title="Rotinas & Stacks Interligadas (subir múltiplos projetos)"
-          >
-            <Workflow size={14} />
-          </button>
-          <button
-            className="titlebar-util-btn"
             onClick={openPortsModal}
-            title="Portas Ativas (Port Killer — encerrar servidores travados)"
+            title="Portas Ativas (Port Killer — ver e encerrar portas locais)"
           >
             <Plug size={14} />
           </button>
           <button
             className="titlebar-util-btn"
             onClick={() => openActivityModal(activityOnlyMine)}
-            title="Atividade Dev (Heatmap de commits)"
+            title="Atividade & Tempo por Projeto (Heatmap Git e horas)"
           >
             <Activity size={14} />
           </button>
@@ -1713,10 +1967,11 @@ export default function App() {
               setSnippetTargetProjId(lastOpenedProject?.id || activeProjects[0]?.id || '');
               setShowSnippetsModal(true);
             }}
-            title="Painel de Comandos & Snippets"
+            title="Comandos Rápidos & Snippets"
           >
             <Bookmark size={14} />
           </button>
+          <span className="titlebar-divider" />
           <button
             className="titlebar-util-btn"
             onClick={async () => {
@@ -1924,9 +2179,23 @@ export default function App() {
             <button
               className={`pill-btn ${activeRoutineId ? 'active' : ''}`}
               onClick={() => setShowRoutinesModal(true)}
-              title="Gerenciar e rodar rotinas que ligam vários projetos interligados"
+              title="Ligar vários projetos em sequência (ex: API + Frontend)"
             >
               <Workflow size={15} /> Rotinas {(appSettings.routines || []).length > 0 ? `(${appSettings.routines.length})` : ''}
+            </button>
+            <button
+              className="pill-btn"
+              onClick={openPortsModal}
+              title="Ver portas locais ativas e encerrar processos travados"
+            >
+              <Plug size={15} /> Portas
+            </button>
+            <button
+              className="pill-btn"
+              onClick={() => openActivityModal(activityOnlyMine)}
+              title="Heatmap de commits e tempo investido por projeto"
+            >
+              <Activity size={15} /> Atividade
             </button>
             <button
               className={`pill-btn ${dayflowUser ? 'active' : ''}`}
@@ -2157,14 +2426,19 @@ export default function App() {
                 <Timer size={20} style={{ color: '#34d399' }} />
               </div>
             )}
-            <div className="summary-card">
+            <div
+              className="summary-card"
+              style={{ cursor: 'pointer' }}
+              title="Abrir Portas Locais Ativas (Port Killer)"
+              onClick={openPortsModal}
+            >
               <div>
                 <div className="summary-label">Servidores Ativos</div>
                 <div className="summary-value" style={{ color: activeServersCount > 0 ? '#34d399' : undefined }}>
                   {activeServersCount}
                 </div>
               </div>
-              <Terminal size={20} style={{ color: 'var(--text-dim)' }} />
+              <Terminal size={20} style={{ color: activeServersCount > 0 ? '#34d399' : 'var(--text-dim)' }} />
             </div>
 
             <div className="summary-card" style={{ cursor: 'pointer' }} onClick={() => setFilter('git')}>
@@ -2252,6 +2526,8 @@ export default function App() {
                 <Archive size={14} /> Arquivados ({archivedCount})
               </button>
             )}
+
+            <span className="toolbar-divider" />
 
             <button
               className={`pill-btn ${appSettings.viewMode === 'grid' ? 'active' : ''}`}
@@ -2371,8 +2647,11 @@ export default function App() {
                       </button>
                       <button
                         className="icon-btn"
-                        title="Editar identidade"
-                        onClick={() => setEditingProject({ ...project, tagsText: project.tags.join(', ') })}
+                        title="Configurar projeto"
+                        onClick={() => {
+                          setEditModalTab('visual');
+                          setEditingProject({ ...project, tagsText: project.tags.join(', ') });
+                        }}
                       >
                         <Pencil size={14} />
                       </button>
@@ -2489,7 +2768,7 @@ export default function App() {
                     appSettings.sortBy === 'manual' ? 'draggable' : ''
                   } ${draggedId === project.id ? 'dragging' : ''} ${
                     dragOverId === project.id && draggedId !== project.id ? 'drag-over' : ''
-                  }`}
+                  } ${openCardMenuId === project.id || openScriptsMenuId === project.id ? 'menu-open' : ''}`}
                   style={{ '--card-color': project.color }}
                 >
                   {project.banner ? (
@@ -2527,23 +2806,143 @@ export default function App() {
                       >
                         <Star size={15} fill={project.pinned ? 'currentColor' : 'none'} />
                       </button>
-                      <button
-                        className="icon-btn"
-                        title="Personalizar identidade visual e banner"
-                        onClick={() =>
-                          setEditingProject({
-                            ...project,
-                            tagsText: project.tags.join(', '),
-                          })
-                        }
-                      >
-                        <Pencil size={15} />
-                      </button>
+                      <div className="card-menu-wrap" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          className="icon-btn"
+                          title="Mais opções e atalhos rápidos"
+                          onClick={() => {
+                            setOpenScriptsMenuId(null);
+                            setOpenCardMenuId((prev) => (prev === project.id ? null : project.id));
+                          }}
+                        >
+                          <MoreVertical size={15} />
+                        </button>
+                        {openCardMenuId === project.id && (
+                          <div className="card-menu-popover">
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                setEditModalTab('visual');
+                                setEditingProject({
+                                  ...project,
+                                  tagsText: project.tags.join(', '),
+                                });
+                              }}
+                            >
+                              <Pencil size={13} /> Personalizar Visual &amp; Config
+                            </button>
+
+                            <div className="card-menu-divider" />
+                            <div className="card-menu-section">Status Rápido</div>
+                            <div className="card-menu-status-row">
+                              {[
+                                { id: 'active', label: 'Ativo' },
+                                { id: 'paused', label: 'Pausado' },
+                                { id: 'done', label: 'Concluído' },
+                              ].map((st) => (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  className={`card-menu-status-pill ${project.status === st.id ? 'active' : ''}`}
+                                  onClick={async () => {
+                                    setOpenCardMenuId(null);
+                                    await window.projectHub.saveProjectMeta(project.id, { status: st.id });
+                                    await loadAll();
+                                    showToast(`${project.displayName}: ${st.label}`);
+                                  }}
+                                >
+                                  {st.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <div className="card-menu-divider" />
+                            <div className="card-menu-section">Ir direto para</div>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                openDetails(project, 'overview');
+                              }}
+                            >
+                              <CheckSquare size={13} /> Checklist &amp; Onde parei
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                openDetails(project, 'env');
+                              }}
+                            >
+                              <KeyRound size={13} /> Variáveis (.env)
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                openDetails(project, 'console');
+                              }}
+                            >
+                              <Terminal size={13} /> Console / Terminal
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                openDetails(project, 'git');
+                              }}
+                            >
+                              <GitBranch size={13} /> Git &amp; GitHub
+                            </button>
+
+                            <div className="card-menu-divider" />
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                window.projectHub.openExplorer(project.path);
+                              }}
+                            >
+                              <FolderOpen size={13} /> Abrir pasta no Explorer
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={async () => {
+                                setOpenCardMenuId(null);
+                                const link = `projecthub://open/${encodeURIComponent(project.id)}`;
+                                await navigator.clipboard.writeText(link);
+                                showToast(`Deep link copiado: ${link}`);
+                              }}
+                            >
+                              <Link2 size={13} /> Copiar Deep Link
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item danger"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                handleToggleArchive(project);
+                              }}
+                            >
+                              {project.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                              {project.archived ? 'Restaurar projeto' : 'Arquivar projeto'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
                   <p className="card-desc">
-                    {project.description || 'Sem descrição — clique no lápis para personalizar este projeto.'}
+                    {project.description || 'Sem descrição — clique em ⋮ para personalizar este projeto.'}
                   </p>
 
                   <div className="card-meta-row">
@@ -2561,7 +2960,7 @@ export default function App() {
                           handleToggleServer(project, 'npm install');
                         }}
                       >
-                        ⚡ Instalar deps (npm install)
+                        ⚡ npm install
                       </button>
                     )}
                     {project.needsPythonDeps && (
@@ -2577,7 +2976,7 @@ export default function App() {
                           handleToggleServer(project, pyCmd);
                         }}
                       >
-                        <AlertTriangle size={11} /> Criar .venv
+                        <AlertTriangle size={11} /> .venv
                       </button>
                     )}
                     {project.envHealth?.hasExample && (!project.envHealth.hasEnv || project.envHealth.missingCount > 0) && (
@@ -2586,23 +2985,33 @@ export default function App() {
                         className="health-pill-warn"
                         title={
                           project.envHealth.hasEnv
-                            ? `Faltam ${project.envHealth.missingCount} variável(is) de ${project.envHealth.exampleFile} no seu .env`
-                            : `${project.envHealth.exampleFile} detectado sem arquivo .env`
+                            ? `Faltam ${project.envHealth.missingCount} variável(is) de ${project.envHealth.exampleFile} no seu .env — clique para completar`
+                            : `${project.envHealth.exampleFile} detectado sem arquivo .env — clique para criar`
                         }
                         onClick={() => openDetails(project, 'env')}
                       >
                         <AlertTriangle size={11} />{' '}
-                        {project.envHealth.hasEnv ? `.env (${project.envHealth.missingCount} faltando)` : 'Criar .env'}
+                        {project.envHealth.hasEnv ? `.env (${project.envHealth.missingCount})` : '.env'}
                       </button>
                     )}
                     {project.envHealth?.envNotIgnored && (
                       <button
                         type="button"
                         className="health-pill-danger"
-                        title=".env existe mas não está listado no .gitignore!"
+                        title=".env existe mas não está no .gitignore — clique para proteger"
                         onClick={() => openDetails(project, 'env')}
                       >
                         <AlertTriangle size={11} /> .env exposto
+                      </button>
+                    )}
+                    {project.hasCompose && (
+                      <button
+                        type="button"
+                        className="docker-pill"
+                        title={`Docker Compose detectado (${project.composeFile}) — abrir controles Docker`}
+                        onClick={() => openDetails(project, 'console')}
+                      >
+                        <Box size={11} /> Docker
                       </button>
                     )}
                     {runningMap[project.id]?.running && (
@@ -2621,14 +3030,19 @@ export default function App() {
                         title={`Abrir ${runningMap[project.id].detectedUrl}`}
                         onClick={() => window.projectHub.openUrl(runningMap[project.id].detectedUrl)}
                       >
-                        <ExternalLink size={11} /> Abrir {extractPortLabel(runningMap[project.id].detectedUrl)}
+                        <ExternalLink size={11} /> {extractPortLabel(runningMap[project.id].detectedUrl)}
                       </button>
                     )}
-                    {project.tags.map((tag) => (
+                    {project.tags.slice(0, 3).map((tag) => (
                       <span key={tag} className="tag-badge">
                         {tag}
                       </span>
                     ))}
+                    {project.tags.length > 3 && (
+                      <span className="tag-badge" title={project.tags.slice(3).join(', ')}>
+                        +{project.tags.length - 3}
+                      </span>
+                    )}
                   </div>
 
                   {project.links?.length > 0 && (
@@ -2667,78 +3081,132 @@ export default function App() {
 
                   {project.git?.isGit && (
                     <div className="git-strip">
-                      <div className="git-branch">
-                        <GitBranch size={14} />
-                        <span>{project.git.branch}</span>
-                        {project.git.behind > 0 && (
-                          <button
-                            type="button"
-                            className="localhost-pill"
-                            style={{ padding: '1px 7px', fontSize: 10.5 }}
-                            title={`${project.git.behind} commit(s) novos no origin — clique para dar git pull`}
-                            onClick={async () => {
-                              showToast(`Puxando novidades em ${project.displayName}...`);
-                              const res = await window.projectHub.gitPull(project.path);
-                              showToast(res.ok ? `Pull concluído em ${project.displayName}!` : res.output);
-                              loadAll();
-                            }}
-                          >
-                            ↓{project.git.behind} no origin
-                          </button>
-                        )}
-                        {project.git.ahead > 0 && (
-                          <button
-                            type="button"
-                            className="git-sync-pill"
-                            style={{ border: 'none', cursor: 'pointer' }}
-                            title={`${project.git.ahead} commit(s) locais prontos para push — clique para enviar`}
-                            onClick={async () => {
-                              showToast(`Enviando commits de ${project.displayName}...`);
-                              const res = await window.projectHub.gitPush(project.path);
-                              showToast(res.ok ? `Push concluído em ${project.displayName}!` : res.output);
-                              loadAll();
-                            }}
-                          >
-                            ↑{project.git.ahead} enviar
-                          </button>
-                        )}
+                      <div className="git-strip-main">
+                        <div className="git-branch">
+                          <GitBranch size={14} />
+                          <span>{project.git.branch}</span>
+                          {project.git.behind > 0 && (
+                            <button
+                              type="button"
+                              className="localhost-pill"
+                              style={{ padding: '1px 7px', fontSize: 10.5 }}
+                              title={`${project.git.behind} commit(s) novos no origin — clique para dar git pull`}
+                              onClick={async () => {
+                                showToast(`Puxando novidades em ${project.displayName}...`);
+                                const res = await window.projectHub.gitPull(project.path);
+                                showToast(res.ok ? `Pull concluído em ${project.displayName}!` : res.output);
+                                loadAll();
+                              }}
+                            >
+                              ↓{project.git.behind}
+                            </button>
+                          )}
+                          {project.git.ahead > 0 && (
+                            <button
+                              type="button"
+                              className="git-sync-pill"
+                              style={{ border: 'none', cursor: 'pointer' }}
+                              title={`${project.git.ahead} commit(s) locais prontos para push — clique para enviar`}
+                              onClick={async () => {
+                                showToast(`Enviando commits de ${project.displayName}...`);
+                                const res = await window.projectHub.gitPush(project.path);
+                                showToast(res.ok ? `Push concluído em ${project.displayName}!` : res.output);
+                                loadAll();
+                              }}
+                            >
+                              ↑{project.git.ahead} enviar
+                            </button>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {project.git.dirtyCount > 0 ? (
+                            <span className="git-dirty">{project.git.dirtyCount} alterados</span>
+                          ) : project.git.behind === 0 && project.git.ahead === 0 ? (
+                            <span className="git-clean">Atualizado</span>
+                          ) : null}
+
+                          <div className="git-actions-mini">
+                            {project.git.remoteUrl && (
+                              <button
+                                className="icon-btn"
+                                title="Abrir repositório no GitHub"
+                                onClick={() => window.projectHub.openUrl(project.git.remoteUrl)}
+                              >
+                                <ExternalLink size={13} />
+                              </button>
+                            )}
+                            <button
+                              className="icon-btn"
+                              title="Git Pull rápido"
+                              onClick={async () => {
+                                const res = await window.projectHub.gitPull(project.path);
+                                showToast(res.ok ? `Pull em ${project.displayName}: ${res.output}` : res.output);
+                                loadAll();
+                              }}
+                            >
+                              <ArrowDownToLine size={14} />
+                            </button>
+                            <button
+                              className="icon-btn"
+                              title="Abrir painel rápido de Git"
+                              onClick={() => openDetails(project, 'git')}
+                            >
+                              <GitCommitHorizontal size={14} />
+                            </button>
+                          </div>
+                        </div>
                       </div>
 
-                      {project.git.dirtyCount > 0 ? (
-                        <span className="git-dirty">{project.git.dirtyCount} alterados</span>
-                      ) : project.git.behind === 0 && project.git.ahead === 0 ? (
-                        <span className="git-clean">Atualizado</span>
-                      ) : null}
-
-                      <div className="git-actions-mini">
-                        {project.git.remoteUrl && (
-                          <button
-                            className="icon-btn"
-                            title="Abrir repositório no GitHub"
-                            onClick={() => window.projectHub.openUrl(project.git.remoteUrl)}
-                          >
-                            <ExternalLink size={13} />
-                          </button>
-                        )}
-                        <button
-                          className="icon-btn"
-                          title="Git Pull rápido"
-                          onClick={async () => {
-                            const res = await window.projectHub.gitPull(project.path);
-                            showToast(res.ok ? `Pull em ${project.displayName}: ${res.output}` : res.output);
-                            loadAll();
-                          }}
-                        >
-                          <ArrowDownToLine size={14} />
-                        </button>
-                        <button
-                          className="icon-btn"
-                          title="Abrir painel rápido de Git"
-                          onClick={() => openDetails(project, 'git')}
-                        >
-                          <GitCommitHorizontal size={14} />
-                        </button>
-                      </div>
+                      {ghHealthMap[project.id] && (() => {
+                        const gh = ghHealthMap[project.id];
+                        const hasAnyGhInfo = gh.ciStatus !== 'none' || gh.openPrs > 0 || gh.openIssues > 0;
+                        if (!hasAnyGhInfo) return null;
+                        return (
+                          <div className="git-strip-gh">
+                            {gh.ciStatus !== 'none' && (
+                              <button
+                                type="button"
+                                className={`gh-ci-pill ${
+                                  gh.ciStatus === 'success'
+                                    ? 'gh-ci-success'
+                                    : gh.ciStatus === 'failure'
+                                    ? 'gh-ci-failure'
+                                    : 'gh-ci-progress'
+                                }`}
+                                title={`GitHub Actions (${gh.ciName || 'Workflow'}): clique para ver os logs`}
+                                onClick={() => window.projectHub.openUrl(gh.ciUrl)}
+                              >
+                                {gh.ciStatus === 'success'
+                                  ? '✓ Actions: OK'
+                                  : gh.ciStatus === 'failure'
+                                  ? '✕ Actions: Falhou'
+                                  : '● Actions: Rodando'}
+                              </button>
+                            )}
+                            {gh.openPrs > 0 && (
+                              <button
+                                type="button"
+                                className="gh-count-pill"
+                                title={`${gh.openPrs} Pull Request(s) abertos no GitHub`}
+                                onClick={() => window.projectHub.openUrl(`${gh.htmlUrl}/pulls`)}
+                              >
+                                {gh.openPrs} {gh.openPrs === 1 ? 'PR aberto' : 'PRs abertos'}
+                              </button>
+                            )}
+                            {gh.openIssues > 0 && (
+                              <button
+                                type="button"
+                                className="gh-count-pill"
+                                title={`${gh.openIssues} Issue(s) abertas no GitHub`}
+                                onClick={() => window.projectHub.openUrl(`${gh.htmlUrl}/issues`)}
+                              >
+                                {gh.openIssues} {gh.openIssues === 1 ? 'Issue' : 'Issues'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -2837,7 +3305,17 @@ export default function App() {
                           {runningMap[project.id]?.running ? <Square size={13} /> : <Play size={14} />}
                         </button>
                       )}
-                      {runningMap[project.id]?.running && (
+                      {project.hasCompose && (
+                      <button
+                        type="button"
+                        className="docker-pill"
+                        title={`Docker Compose detectado (${project.composeFile}) — abrir controles Docker`}
+                        onClick={() => openDetails(project, 'console')}
+                      >
+                        <Box size={11} /> Docker
+                      </button>
+                    )}
+                    {runningMap[project.id]?.running && (
                         <button
                           className="tool-icon-btn"
                           title="Reiniciar servidor"
@@ -3233,7 +3711,7 @@ export default function App() {
                           value={rootDir}
                           style={{
                             flex: 1,
-                            background: '#0b0e14',
+                            background: 'var(--bg-input)',
                             border: '1px solid var(--border)',
                             borderRadius: 9,
                             padding: '8px 11px',
@@ -3263,7 +3741,7 @@ export default function App() {
                           <select
                             value={appSettings.primaryEditor || 'antigravity'}
                             onChange={(e) => updateSettings({ primaryEditor: e.target.value })}
-                            style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
+                            style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
                           >
                             {editorsList.map((ed) => (
                               <option key={ed.id} value={ed.id}>
@@ -3277,7 +3755,7 @@ export default function App() {
                           <select
                             value={appSettings.secondaryEditor ?? 'vscode'}
                             onChange={(e) => updateSettings({ secondaryEditor: e.target.value })}
-                            style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
+                            style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 9, padding: '8px 10px', fontSize: 12.5 }}
                           >
                             <option value="none">Nenhum (só 1 botão)</option>
                             {editorsList.map((ed) => (
@@ -3329,7 +3807,7 @@ export default function App() {
                         value={appSettings.terminal || 'cmd'}
                         onChange={(e) => updateSettings({ terminal: e.target.value })}
                         style={{
-                          background: '#0b0e14',
+                          background: 'var(--bg-input)',
                           border: '1px solid var(--border)',
                           borderRadius: 9,
                           padding: '9px 12px',
@@ -3474,9 +3952,9 @@ export default function App() {
                 {settingsTab === 'appearance' && (
                   <>
                     <div className="setting-card">
-                      <h3>Paleta de Cores</h3>
+                      <h3>Paleta de Cores &amp; Temas</h3>
                       <p className="setting-hint">
-                        Muda o esquema de cores principal e a cor da barra de rolagem do aplicativo.
+                        Escolha um tema pronto ou monte o seu próprio tema personalizado abaixo.
                       </p>
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
                         {APP_THEMES.map((t) => (
@@ -3493,23 +3971,118 @@ export default function App() {
                                 height: 14,
                                 borderRadius: '50%',
                                 background: t.color,
-                                border: '1px solid rgba(255,255,255,0.25)',
+                                border: '1px solid rgba(148,163,184,0.4)',
+                                flexShrink: 0,
                               }}
                             />
                             {t.label}
                           </button>
                         ))}
                       </div>
+
+                      {appSettings.theme === 'custom' && (
+                        <div
+                          style={{
+                            marginTop: 12,
+                            padding: 12,
+                            borderRadius: 10,
+                            border: '1px solid var(--border)',
+                            background: 'rgba(128, 128, 128, 0.06)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                            <strong style={{ fontSize: 12.5 }}>Criador de Tema Personalizado</strong>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '4px 9px', fontSize: 11.5 }}
+                              onClick={() => updateSettings({ customTheme: DEFAULT_CUSTOM_THEME })}
+                            >
+                              Resetar
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Contraste do texto:</span>
+                            {[
+                              { id: 'dark', label: 'Base Escura' },
+                              { id: 'light', label: 'Base Clara' },
+                            ].map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                className={`pill-btn ${(ct.base || 'dark') === b.id ? 'active' : ''}`}
+                                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                                onClick={() =>
+                                  updateSettings({
+                                    customTheme: {
+                                      ...ct,
+                                      base: b.id,
+                                      bg: b.id === 'light' ? '#f4f6fb' : '#0d1117',
+                                      card: b.id === 'light' ? '#ffffff' : '#161b22',
+                                    },
+                                  })
+                                }
+                              >
+                                {b.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+                            {[
+                              { key: 'bg', label: 'Fundo' },
+                              { key: 'card', label: 'Cards' },
+                              { key: 'accent', label: 'Destaque' },
+                            ].map((field) => (
+                              <label
+                                key={field.key}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  fontSize: 12,
+                                  padding: '6px 9px',
+                                  borderRadius: 8,
+                                  border: '1px solid var(--border)',
+                                  background: 'var(--bg-input)',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <input
+                                  type="color"
+                                  value={ct[field.key] || DEFAULT_CUSTOM_THEME[field.key]}
+                                  onChange={(e) =>
+                                    updateSettings({
+                                      customTheme: { ...ct, [field.key]: e.target.value },
+                                    })
+                                  }
+                                  style={{ width: 26, height: 24, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                                />
+                                <div>
+                                  <div style={{ fontWeight: 600 }}>{field.label}</div>
+                                  <div style={{ fontSize: 10.5, color: 'var(--text-dim)', fontFamily: 'Consolas, monospace' }}>
+                                    {ct[field.key] || DEFAULT_CUSTOM_THEME[field.key]}
+                                  </div>
+                                </div>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="setting-card">
-                      <h3>Cor de Destaque Global & Fonte</h3>
+                      <h3>Cor de Destaque Global &amp; Fonte</h3>
                       <p className="setting-hint">
-                        Personalize a cor de destaque dos botões e a tipografia do aplicativo.
+                        Sobrescreva a cor de destaque em qualquer tema e escolha a tipografia do aplicativo.
                       </p>
                       <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                         <div className="swatch-row">
-                          {COLOR_SWATCHES.slice(0, 6).map((c) => (
+                          {COLOR_SWATCHES.map((c) => (
                             <button
                               type="button"
                               key={c}
@@ -3518,6 +4091,28 @@ export default function App() {
                               onClick={() => updateSettings({ accentColor: c })}
                             />
                           ))}
+                          <label
+                            title="Escolher qualquer cor personalizada"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '2px 7px',
+                              borderRadius: 999,
+                              border: '1px solid var(--border)',
+                              background: 'var(--bg-input)',
+                              fontSize: 11,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="color"
+                              value={appSettings.accentColor || '#6366f1'}
+                              onChange={(e) => updateSettings({ accentColor: e.target.value })}
+                              style={{ width: 18, height: 18, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                            />
+                            Livre
+                          </label>
                           {appSettings.accentColor && (
                             <button
                               type="button"
@@ -3533,7 +4128,7 @@ export default function App() {
                           value={appSettings.fontPreset || 'system'}
                           onChange={(e) => updateSettings({ fontPreset: e.target.value })}
                           style={{
-                            background: '#0b0e14',
+                            background: 'var(--bg-input)',
                             border: '1px solid var(--border)',
                             borderRadius: 8,
                             padding: '6px 10px',
@@ -3784,7 +4379,7 @@ export default function App() {
                       value={appSettings.defaultStorage || 'central'}
                       onChange={(e) => updateSettings({ defaultStorage: e.target.value })}
                       style={{
-                        background: '#0b0e14',
+                        background: 'var(--bg-input)',
                         border: '1px solid var(--border)',
                         borderRadius: 9,
                         padding: '9px 12px',
@@ -3796,8 +4391,46 @@ export default function App() {
                       <option value="local">Dentro de cada projeto (.projecthub/project.json + AI_GUIDE.md)</option>
                     </select>
                     <p className="setting-hint" style={{ marginTop: 6 }}>
-                      <strong>Modo local (`.projecthub/`):</strong> cria um JSON estruturado e um guia <code>AI_GUIDE.md</code> dentro do projeto para que IAs (Antigravity, Copilot, Cursor) consigam ler e marcar tarefas como concluídas, além de permitir sincronizar tudo entre PCs pelo Git.
+                      <strong>Modo local (`.projecthub/`):</strong> cria um JSON estruturado, um guia <code>AI_GUIDE.md</code> e o script <code>handoff.cjs</code> dentro do projeto para que IAs (Antigravity, Copilot, Cursor) consigam ler/concluir tarefas e registrar onde pararam.
                     </p>
+
+                    <div className="form-group" style={{ marginTop: 12, marginBottom: 0 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <label style={{ margin: 0 }}>Instruções personalizadas do Guia &amp; Script da IA (<code>AI_GUIDE.md</code>)</label>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '3px 9px', fontSize: 11.5 }}
+                          onClick={() =>
+                            updateSettings({
+                              aiHandoffInstructions:
+                                'Responda em português, seja objetivo no resumo do que foi implementado, liste 2 a 4 próximos passos práticos e registre se os testes/builds passaram.',
+                            })
+                          }
+                        >
+                          Restaurar padrão
+                        </button>
+                      </div>
+                      <textarea
+                        rows={3}
+                        placeholder="Ex: Sempre responda em pt-BR, cite os arquivos alterados e os testes executados..."
+                        value={appSettings.aiHandoffInstructions || ''}
+                        onChange={(e) => updateSettings({ aiHandoffInstructions: e.target.value })}
+                        style={{
+                          width: '100%',
+                          background: 'var(--bg-input)',
+                          border: '1px solid var(--border)',
+                          borderRadius: 9,
+                          padding: '9px 12px',
+                          fontSize: 12.5,
+                          color: 'var(--text)',
+                          resize: 'vertical',
+                        }}
+                      />
+                      <p className="setting-hint" style={{ marginTop: 4 }}>
+                        Essas instruções vão direto para o <code>.projecthub/AI_GUIDE.md</code> e para o botão <strong>Copiar Prompt IA</strong>. Nos detalhes do projeto, clique em <strong>Atualizar Kit IA</strong> para aplicar em projetos antigos.
+                      </p>
+                    </div>
                   </div>
                 )}
 
@@ -3813,7 +4446,7 @@ export default function App() {
                       value={appSettings.commitTemplate || COMMIT_PRESETS[0]}
                       onChange={(e) => updateSettings({ commitTemplate: e.target.value })}
                       style={{
-                        background: '#0b0e14',
+                        background: 'var(--bg-input)',
                         border: '1px solid var(--border)',
                         borderRadius: 9,
                         padding: '9px 12px',
@@ -3877,7 +4510,7 @@ export default function App() {
                         type="password"
                         style={{
                           flex: 1,
-                          background: '#0b0e14',
+                          background: 'var(--bg-input)',
                           border: '1px solid var(--border)',
                           borderRadius: 9,
                           padding: '9px 12px',
@@ -4059,10 +4692,22 @@ export default function App() {
                   <div style={{ fontSize: 12, color: 'var(--text-dim)' }}>{detailsProject.path}</div>
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                 <button
                   className="pill-btn"
-                  style={{ padding: '5px 10px', fontSize: 12, marginRight: 2 }}
+                  style={{ padding: '5px 9px', fontSize: 11.5 }}
+                  title={`Copiar Deep Link: projecthub://open/${detailsProject.id}`}
+                  onClick={async () => {
+                    const link = `projecthub://open/${encodeURIComponent(detailsProject.id)}`;
+                    await navigator.clipboard.writeText(link);
+                    showToast(`Deep link copiado: ${link}`);
+                  }}
+                >
+                  <Link2 size={12} /> Link
+                </button>
+                <button
+                  className="pill-btn"
+                  style={{ padding: '5px 9px', fontSize: 11.5 }}
                   title="Salvar a estrutura deste projeto como um template reutilizável em + Novo Projeto"
                   onClick={async () => {
                     const res = await window.projectHub.saveProjectAsTemplate(
@@ -4078,15 +4723,15 @@ export default function App() {
                     }
                   }}
                 >
-                  <FolderPlus size={13} /> Salvar Template
+                  <FolderPlus size={12} /> Template
                 </button>
                 <button
                   className="pill-btn"
-                  style={{ padding: '5px 10px', fontSize: 12, marginRight: 4 }}
+                  style={{ padding: '5px 9px', fontSize: 11.5, marginRight: 2 }}
                   title="Copiar resumo do projeto e tarefas pendentes para colar em uma IA"
                   onClick={() => handleCopyHandoff(detailsProject)}
                 >
-                  <Copy size={13} /> Copiar Handoff
+                  <Copy size={12} /> Copiar Resumo
                 </button>
                 <button
                   className="icon-btn"
@@ -4184,6 +4829,14 @@ export default function App() {
                           <span>Onde eu parei?</span>
                           <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-muted)' }}>
                             • Última atividade: {formatRelativeDate(detailsProject.lastOpenedAt || detailsProject.mtimeMs)}
+                            {(() => {
+                              const sec = timeReport.runnerByProject?.[detailsProject.id] || 0;
+                              if (sec < 60) return '';
+                              const mins = Math.round(sec / 60);
+                              const h = Math.floor(mins / 60);
+                              const m = mins % 60;
+                              return ` • Tempo (30d): ${h > 0 ? `${h}h ${m}m` : `${m}m`}`;
+                            })()}
                           </span>
                         </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -4223,8 +4876,75 @@ export default function App() {
                               <Timer size={12} /> Focar
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            title="Copiar prompt pronto para colar na IA antes de encerrar a sessão"
+                            onClick={() => handleCopyAiEndPrompt(detailsProject)}
+                          >
+                            <Copy size={12} /> Prompt IA
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            title={
+                              detailsProject.hasAiHandoffScript
+                                ? 'Atualiza .projecthub/AI_GUIDE.md e handoff.cjs com suas instruções personalizadas'
+                                : 'Cria .projecthub/AI_GUIDE.md e o script handoff.cjs neste projeto'
+                            }
+                            onClick={() => handleRefreshAiKit(detailsProject)}
+                          >
+                            <Terminal size={12} /> {detailsProject.hasAiHandoffScript ? 'Atualizar Kit IA' : 'Gerar Script IA'}
+                          </button>
                         </div>
                       </div>
+
+                      {detailsProject.aiHandoff &&
+                        (detailsProject.aiHandoff.summary ||
+                          detailsProject.aiHandoff.nextSteps?.length > 0 ||
+                          detailsProject.aiHandoff.blockers) && (
+                          <div className="handoff-ai-box">
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: 11, fontWeight: 700, color: '#a5b4fc', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                Registro da IA • {detailsProject.aiHandoff.updatedBy || 'Agente'}
+                              </span>
+                              {detailsProject.aiHandoff.updatedAt && (
+                                <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                                  {formatRelativeDate(new Date(detailsProject.aiHandoff.updatedAt).getTime())}
+                                </span>
+                              )}
+                            </div>
+                            {detailsProject.aiHandoff.summary && (
+                              <div style={{ lineHeight: 1.45 }}>{detailsProject.aiHandoff.summary}</div>
+                            )}
+                            {detailsProject.aiHandoff.blockers && (
+                              <div style={{ fontSize: 12, color: '#fda4af' }}>
+                                <strong>Bloqueio:</strong> {detailsProject.aiHandoff.blockers}
+                              </div>
+                            )}
+                            {Array.isArray(detailsProject.aiHandoff.nextSteps) &&
+                              detailsProject.aiHandoff.nextSteps.length > 0 && (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                                  {detailsProject.aiHandoff.nextSteps.map((st, idx) => (
+                                    <div key={idx} className="handoff-step-chip">
+                                      <span>→ {st}</span>
+                                      <button
+                                        type="button"
+                                        className="icon-btn"
+                                        style={{ width: 18, height: 18 }}
+                                        title="Adicionar este próximo passo ao checklist"
+                                        onClick={() => handlePromoteNextStepToTask(detailsProject, st)}
+                                      >
+                                        <Plus size={11} />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                          </div>
+                        )}
 
                       <div className="handoff-grid">
                         {detailsProject.git?.isGit && (
@@ -4438,7 +5158,7 @@ export default function App() {
 
                 <div className="form-group" style={{ marginTop: 14 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <label style={{ margin: 0 }}>Projetos Interligados (Backend / Frontend / Serviços)</label>
+                    <label style={{ margin: 0 }}>Projetos Interligados</label>
                     {(detailsProject.linkedProjectIds || []).length > 0 && (
                       <button
                         type="button"
@@ -4455,13 +5175,16 @@ export default function App() {
                       </button>
                     )}
                   </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 2 }}>
+                    Vincule projetos irmãos (ex: API + Frontend) para iniciá-los rápido ou criar uma rotina conjunta.
+                  </div>
                   <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
                     <select
                       value={linkCandidateId}
                       onChange={(e) => setLinkCandidateId(e.target.value)}
                       style={{
                         flex: 1,
-                        background: '#0b0e14',
+                        background: 'var(--bg-input)',
                         border: '1px solid var(--border)',
                         borderRadius: 9,
                         padding: '7px 10px',
@@ -4873,6 +5596,129 @@ export default function App() {
 
             {detailsTab === 'console' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`pill-btn ${consoleSubTab === 'runner' ? 'active' : ''}`}
+                      style={{ padding: '5px 12px', fontSize: 12 }}
+                      onClick={() => setConsoleSubTab('runner')}
+                    >
+                      <Play size={12} /> Servidor / Stack / Docker
+                    </button>
+                    <button
+                      type="button"
+                      className={`pill-btn ${consoleSubTab === 'pty' ? 'active' : ''}`}
+                      style={{ padding: '5px 12px', fontSize: 12 }}
+                      onClick={() => setConsoleSubTab('pty')}
+                    >
+                      <Terminal size={12} /> Terminal Interativo
+                    </button>
+                  </div>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                    {consoleSubTab === 'runner'
+                      ? 'Processos em segundo plano com detecção automática de localhost'
+                      : 'Shell interativo completo (PowerShell / CMD) na pasta do projeto'}
+                  </span>
+                </div>
+
+                {consoleSubTab === 'pty' ? (
+                  <EmbeddedTerminal
+                    projectId={detailsProject.id}
+                    projectPath={detailsProject.path}
+                    defaultShell={appSettings.terminal === 'cmd' ? 'cmd' : 'powershell'}
+                    fullscreenKey={detailsFullscreen}
+                  />
+                ) : (
+                  <>
+                {(detailsProject.hasCompose || detailsProject.hasDockerfile) && (
+                  <div className="setting-card" style={{ padding: '10px 12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <h3 style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Box size={14} style={{ color: '#7dd3fc' }} /> Docker / Compose
+                        {detailsProject.composeFile && (
+                          <code style={{ fontSize: 11, color: 'var(--text-dim)' }}>{detailsProject.composeFile}</code>
+                        )}
+                      </h3>
+                      {detailsProject.hasCompose && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            disabled={dockerState.busy}
+                            onClick={() => handleDockerAction(detailsProject, 'up')}
+                          >
+                            <Play size={11} /> Docker Up
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            disabled={dockerState.busy}
+                            onClick={() => handleDockerAction(detailsProject, 'restart')}
+                          >
+                            <RotateCcw size={11} /> Restart
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5, color: '#fda4af' }}
+                            disabled={dockerState.busy}
+                            onClick={() => handleDockerAction(detailsProject, 'down')}
+                          >
+                            <Square size={11} /> Docker Down
+                          </button>
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
+                            onClick={() => handleToggleServer(detailsProject, 'docker compose logs -f --tail=100')}
+                          >
+                            <Terminal size={11} /> Logs ao vivo
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ width: 26, height: 26 }}
+                            title="Atualizar status dos containers"
+                            onClick={() => refreshDockerStatus(detailsProject.path)}
+                          >
+                            <RefreshCw size={12} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {detailsProject.hasCompose && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                        {dockerState.loading ? (
+                          <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>Verificando containers...</span>
+                        ) : !dockerState.available ? (
+                          <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                            Docker Desktop/Daemon não detectado ou offline.
+                          </span>
+                        ) : dockerState.services.length === 0 ? (
+                          <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
+                            Nenhum container ativo no momento. Clique em <strong>Docker Up</strong> para subir.
+                          </span>
+                        ) : (
+                          dockerState.services.map((svc) => (
+                            <span
+                              key={svc.name}
+                              className={`port-cat-badge ${svc.state === 'running' ? 'port-cat-hub' : 'port-cat-system'}`}
+                              title={`${svc.status}${svc.ports ? ` | ${svc.ports}` : ''}`}
+                            >
+                              {svc.state === 'running' ? '● ' : '○ '}
+                              {svc.name} ({svc.state || 'parado'})
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Multi-process Stack Commands */}
                 <div className="setting-card" style={{ padding: '10px 12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -4967,7 +5813,7 @@ export default function App() {
                     type="text"
                     style={{
                       flex: 1,
-                      background: '#0b0e14',
+                      background: 'var(--bg-input)',
                       border: '1px solid var(--border)',
                       borderRadius: 9,
                       padding: '9px 12px',
@@ -5028,6 +5874,8 @@ export default function App() {
                   {runnerLogs[detailsProject.id] ||
                     'Nenhum log ainda. Clique em Iniciar para rodar o servidor ou script embutido aqui.'}
                 </pre>
+                  </>
+                )}
               </div>
             )}
 
@@ -5099,7 +5947,7 @@ export default function App() {
                     value={gitDetails.currentBranch || detailsProject.git.branch}
                     disabled={gitDetails.loading || gitDetails.branches.length === 0}
                     style={{
-                      background: '#0b0e14',
+                      background: 'var(--bg-input)',
                       border: '1px solid var(--border)',
                       borderRadius: 9,
                       padding: '7px 10px',
@@ -5142,6 +5990,25 @@ export default function App() {
                     >
                       <ExternalLink size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
                       Abrir no GitHub
+                    </button>
+                  )}
+
+                  {detailsProject.git.remoteUrl?.toLowerCase().includes('github.com') && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={async () => {
+                        const res = await window.projectHub.getGitHubRepoHealth(detailsProject.git.remoteUrl, true);
+                        if (res?.ok) {
+                          setGhHealthMap((prev) => ({ ...prev, [detailsProject.id]: res }));
+                          showToast(`GitHub: CI=${res.ciStatus} • PRs=${res.openPrs} • Issues=${res.openIssues}`);
+                        } else {
+                          showToast(res?.error || 'Não foi possível consultar GitHub Actions/PRs.');
+                        }
+                      }}
+                    >
+                      <RefreshCw size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                      CI &amp; PRs
                     </button>
                   )}
 
@@ -5387,13 +6254,32 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setEditingProject(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Identidade de {editingProject.folderName}</h2>
+              <h2>Configurar {editingProject.folderName}</h2>
               <button className="icon-btn" onClick={() => setEditingProject(null)}>
                 <X size={18} />
               </button>
             </div>
 
+            <div className="tabs-bar">
+              <button
+                type="button"
+                className={`tab-btn ${editModalTab === 'visual' ? 'active' : ''}`}
+                onClick={() => setEditModalTab('visual')}
+              >
+                <Palette size={14} /> Visual &amp; Card
+              </button>
+              <button
+                type="button"
+                className={`tab-btn ${editModalTab === 'exec' ? 'active' : ''}`}
+                onClick={() => setEditModalTab('exec')}
+              >
+                <Terminal size={14} /> Execução &amp; .projecthub/
+              </button>
+            </div>
+
             <form onSubmit={handleSaveIdentity}>
+              {editModalTab === 'visual' && (
+                <>
               <div className="form-group">
                 <label>Banner / Foto de capa</label>
                 <div className="banner-preview" style={getBannerStyle(editingProject.banner)}>
@@ -5513,6 +6399,20 @@ export default function App() {
               </div>
 
               <div className="form-group">
+                <label>Tags / Stack (separadas por vírgula)</label>
+                <input
+                  type="text"
+                  placeholder="React, Node.js, Faculdade"
+                  value={editingProject.tagsText}
+                  onChange={(e) => setEditingProject({ ...editingProject, tagsText: e.target.value })}
+                />
+              </div>
+                </>
+              )}
+
+              {editModalTab === 'exec' && (
+                <>
+              <div className="form-group">
                 <label>Status</label>
                 <select
                   value={editingProject.status}
@@ -5522,16 +6422,6 @@ export default function App() {
                   <option value="paused">Pausado</option>
                   <option value="done">Concluído</option>
                 </select>
-              </div>
-
-              <div className="form-group">
-                <label>Tags / Stack (separadas por vírgula)</label>
-                <input
-                  type="text"
-                  placeholder="React, Node.js, Faculdade"
-                  value={editingProject.tagsText}
-                  onChange={(e) => setEditingProject({ ...editingProject, tagsText: e.target.value })}
-                />
               </div>
 
               <div className="form-group">
@@ -5601,6 +6491,8 @@ export default function App() {
                   </label>
                 </div>
               )}
+                </>
+              )}
 
               <div className="modal-footer">
                 <button type="button" className="btn-secondary" onClick={() => setEditingProject(null)}>
@@ -5654,6 +6546,7 @@ export default function App() {
                   <Search size={14} />
                   <input
                     type="text"
+                    autoFocus
                     placeholder="Buscar por porta (ex: 5173), processo, PID ou projeto..."
                     value={portsSearch}
                     onChange={(e) => setPortsSearch(e.target.value)}
@@ -5669,7 +6562,7 @@ export default function App() {
                   value={portsSort}
                   onChange={(e) => setPortsSort(e.target.value)}
                   style={{
-                    background: '#0b0e14',
+                    background: 'var(--bg-input)',
                     border: '1px solid var(--border)',
                     borderRadius: 9,
                     padding: '7px 10px',
@@ -5811,6 +6704,18 @@ export default function App() {
                   </div>
                 ))
               )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--text-dim)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="port-cat-badge port-cat-hub">Project Hub</span>
+                <span>Iniciado pelo Hub</span>
+                <span className="port-cat-badge port-cat-dev">Dev</span>
+                <span>Node / Python / Docker / DB</span>
+                <span className="port-cat-badge port-cat-system">Sistema / App</span>
+                <span>Oculto por padrão</span>
+              </div>
+              <span>Clique em :PORTA para abrir no navegador</span>
             </div>
           </div>
         </div>
@@ -6215,7 +7120,7 @@ export default function App() {
                           onChange={(e) => setNewNoteTitle(e.target.value)}
                           style={{
                             flex: 1,
-                            background: '#0b0e14',
+                            background: 'var(--bg-input)',
                             border: '1px solid var(--border)',
                             borderRadius: 9,
                             padding: '8px 11px',
@@ -6232,7 +7137,7 @@ export default function App() {
                         value={newNoteBody}
                         onChange={(e) => setNewNoteBody(e.target.value)}
                         style={{
-                          background: '#0b0e14',
+                          background: 'var(--bg-input)',
                           border: '1px solid var(--border)',
                           borderRadius: 9,
                           padding: '8px 11px',
@@ -6301,7 +7206,7 @@ export default function App() {
                             value={dayflowCategory}
                             onChange={(e) => setDayflowCategory(e.target.value)}
                             style={{
-                              background: '#0b0e14',
+                              background: 'var(--bg-input)',
                               border: '1px solid var(--border)',
                               borderRadius: 8,
                               padding: '5px 9px',
@@ -6367,26 +7272,184 @@ export default function App() {
                     )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    className={`pill-btn ${activityOnlyMine ? 'active' : ''}`}
+                    className={`pill-btn ${activityModalTab === 'commits' ? 'active' : ''}`}
                     style={{ padding: '5px 10px', fontSize: 11.5 }}
-                    onClick={() => {
-                      const next = !activityOnlyMine;
-                      setActivityOnlyMine(next);
-                      openActivityModal(next);
-                    }}
+                    onClick={() => setActivityModalTab('commits')}
                   >
-                    {activityOnlyMine ? 'Só meus commits' : 'Todos do time'}
+                    Commits (Heatmap)
                   </button>
+                  <button
+                    type="button"
+                    className={`pill-btn ${activityModalTab === 'time' ? 'active' : ''}`}
+                    style={{ padding: '5px 10px', fontSize: 11.5 }}
+                    onClick={() => setActivityModalTab('time')}
+                  >
+                    <Clock size={12} /> Tempo por Projeto
+                  </button>
+                  {activityModalTab === 'commits' ? (
+                    <button
+                      type="button"
+                      className={`pill-btn ${activityOnlyMine ? 'active' : ''}`}
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const next = !activityOnlyMine;
+                        setActivityOnlyMine(next);
+                        openActivityModal(next, timeReportDays);
+                      }}
+                    >
+                      {activityOnlyMine ? 'Só meus commits' : 'Todos do time'}
+                    </button>
+                  ) : (
+                    <select
+                      value={timeReportDays}
+                      onChange={(e) => {
+                        const d = Number(e.target.value) || 30;
+                        setTimeReportDays(d);
+                        window.projectHub.getProjectTimeReport(d).then((r) => {
+                          if (r) setTimeReport(r);
+                        });
+                      }}
+                      style={{
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        padding: '4px 9px',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <option value={7}>Últimos 7 dias</option>
+                      <option value={30}>Últimos 30 dias</option>
+                      <option value={90}>Últimos 90 dias</option>
+                    </select>
+                  )}
                   <button className="icon-btn" onClick={() => setShowActivityModal(false)}>
                     <X size={18} />
                   </button>
                 </div>
               </div>
 
-              {activityLoading || !activityData ? (
+              {activityModalTab === 'time' ? (() => {
+                const cutoffMs = Date.now() - timeReportDays * 24 * 60 * 60 * 1000;
+                const dayflowByProject = {};
+                let totalDayflowSeconds = 0;
+
+                if (dayflowUser && Array.isArray(dayflowData.recentLogs)) {
+                  for (const lg of dayflowData.recentLogs) {
+                    const ts = Number(lg.startTime || lg.createdAt || 0);
+                    if (ts < cutoffMs) continue;
+                    const dur = Number(lg.durationSeconds) || 0;
+                    const titleLow = String(lg.title || '').toLowerCase();
+                    const matched = projects.find(
+                      (p) =>
+                        titleLow.includes(p.displayName.toLowerCase()) ||
+                        titleLow.includes(p.folderName.toLowerCase())
+                    );
+                    if (matched) {
+                      dayflowByProject[matched.id] = (dayflowByProject[matched.id] || 0) + dur;
+                      totalDayflowSeconds += dur;
+                    }
+                  }
+                }
+
+                const fmtDur = (sec) => {
+                  const totalMins = Math.round((sec || 0) / 60);
+                  if (totalMins < 1) return `${sec || 0}s`;
+                  const h = Math.floor(totalMins / 60);
+                  const m = totalMins % 60;
+                  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+                };
+
+                const allIds = new Set([
+                  ...Object.keys(timeReport.runnerByProject || {}),
+                  ...Object.keys(dayflowByProject),
+                ]);
+
+                const rows = [...allIds]
+                  .map((id) => {
+                    const p = projects.find((pr) => pr.id === id);
+                    const runnerSec = timeReport.runnerByProject?.[id] || 0;
+                    const focusSec = dayflowByProject[id] || 0;
+                    return {
+                      id,
+                      name: p ? p.displayName : id,
+                      color: p?.color || 'var(--accent)',
+                      runnerSec,
+                      focusSec,
+                      totalSec: runnerSec + focusSec,
+                    };
+                  })
+                  .filter((r) => r.totalSec > 0)
+                  .sort((a, b) => b.totalSec - a.totalSec);
+
+                const maxSec = rows[0]?.totalSec || 1;
+                const grandTotalSec = (timeReport.totalRunnerSeconds || 0) + totalDayflowSeconds;
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    <div className="summary-bar" style={{ marginBottom: 0 }}>
+                      <div className="summary-card">
+                        <div>
+                          <div className="summary-label">Total ({timeReportDays}d)</div>
+                          <div className="summary-value">{fmtDur(grandTotalSec)}</div>
+                        </div>
+                        <Clock size={20} style={{ color: 'var(--accent)' }} />
+                      </div>
+                      <div className="summary-card">
+                        <div>
+                          <div className="summary-label">Servidores (Passivo)</div>
+                          <div className="summary-value">{fmtDur(timeReport.totalRunnerSeconds || 0)}</div>
+                        </div>
+                        <Terminal size={20} style={{ color: '#60a5fa' }} />
+                      </div>
+                      <div className="summary-card">
+                        <div>
+                          <div className="summary-label">Foco Dayflow</div>
+                          <div className="summary-value">{fmtDur(totalDayflowSeconds)}</div>
+                        </div>
+                        <Timer size={20} style={{ color: '#34d399' }} />
+                      </div>
+                    </div>
+
+                    <div className="setting-card">
+                      <h3>Tempo Investido por Projeto</h3>
+                      {rows.length === 0 ? (
+                        <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-dim)' }}>
+                          Ainda não há sessões registradas nos últimos {timeReportDays} dias. O Project Hub passa a registrar automaticamente sempre que um servidor ficar rodando por 5+ segundos.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 6 }}>
+                          {rows.map((r) => (
+                            <div key={r.id} className="activity-bar-row">
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, gap: 8 }}>
+                                <span style={{ fontWeight: 600 }}>{r.name}</span>
+                                <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                                  {r.runnerSec > 0 ? `Runner: ${fmtDur(r.runnerSec)}` : ''}
+                                  {r.runnerSec > 0 && r.focusSec > 0 ? ' • ' : ''}
+                                  {r.focusSec > 0 ? `Foco: ${fmtDur(r.focusSec)}` : ''}
+                                  {' • '}
+                                  <strong style={{ color: 'var(--text)' }}>{fmtDur(r.totalSec)}</strong>
+                                </span>
+                              </div>
+                              <div className="progress-track">
+                                <div
+                                  className="progress-fill"
+                                  style={{
+                                    width: `${Math.max(4, Math.round((r.totalSec / maxSec) * 100))}%`,
+                                    background: r.color,
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })() : activityLoading || !activityData ? (
                 <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
                   Analisando histórico Git dos seus projetos...
                 </div>
@@ -6535,21 +7598,21 @@ export default function App() {
                     placeholder="Categoria"
                     value={newSnippet.category}
                     onChange={(e) => setNewSnippet({ ...newSnippet, category: e.target.value })}
-                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
+                    style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
                   />
                   <input
                     type="text"
                     placeholder="Descrição (ex: Ver status)"
                     value={newSnippet.title}
                     onChange={(e) => setNewSnippet({ ...newSnippet, title: e.target.value })}
-                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
+                    style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12 }}
                   />
                   <input
                     type="text"
                     placeholder="Comando (ex: git status)"
                     value={newSnippet.command}
                     onChange={(e) => setNewSnippet({ ...newSnippet, command: e.target.value })}
-                    style={{ background: '#0b0e14', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12, fontFamily: 'Consolas, monospace' }}
+                    style={{ background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 8, padding: '7px 9px', fontSize: 12, fontFamily: 'Consolas, monospace' }}
                   />
                   <button type="submit" className="btn-primary" style={{ padding: '7px 12px', fontSize: 12 }}>
                     Salvar
@@ -6714,12 +7777,26 @@ export default function App() {
             </div>
 
             <div className="palette-results">
-              {paletteMatches.length === 0 ? (
-                <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-dim)' }}>
-                  Nenhum projeto encontrado.
-                </div>
-              ) : (
-                paletteMatches.map((p, idx) => (
+              {(() => {
+                const q = paletteQuery.trim().toLowerCase();
+                const globalActions = [
+                  { id: 'act-ports', label: 'Portas Locais Ativas (Port Killer)', keys: 'portas killer tcp', icon: Plug, run: openPortsModal },
+                  { id: 'act-routines', label: 'Rotinas & Stacks Interligadas', keys: 'rotinas stack multi', icon: Workflow, run: () => setShowRoutinesModal(true) },
+                  { id: 'act-activity', label: 'Atividade Dev & Tempo por Projeto', keys: 'atividade commits heatmap tempo horas', icon: Activity, run: () => openActivityModal(activityOnlyMine) },
+                  { id: 'act-snippets', label: 'Comandos Rápidos & Snippets', keys: 'comandos snippets', icon: Bookmark, run: () => setShowSnippetsModal(true) },
+                  { id: 'act-dayflow', label: 'Dayflow (Foco, Blocos & Metas)', keys: 'dayflow foco pomodoro', icon: Timer, run: () => setShowDayflowModal(true) },
+                  { id: 'act-settings', label: 'Configurações do Project Hub', keys: 'configuracoes tema github', icon: Settings, run: () => setShowSettingsModal(true) },
+                ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.keys.includes(q));
+
+                return (
+                  <>
+                    {paletteMatches.length === 0 && globalActions.length === 0 ? (
+                      <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-dim)' }}>
+                        Nenhum projeto ou ferramenta encontrada.
+                      </div>
+                    ) : (
+                      <>
+                        {paletteMatches.map((p, idx) => (
                   <div
                     key={p.id}
                     className={`palette-item ${idx === paletteIndex ? 'selected' : ''}`}
@@ -6772,8 +7849,38 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                ))
-              )}
+                        ))}
+                        {globalActions.length > 0 && (
+                          <div style={{ borderTop: '1px solid var(--border)', marginTop: 6, paddingTop: 6 }}>
+                            <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-dim)', padding: '2px 10px 4px', textTransform: 'uppercase' }}>
+                              Ferramentas do Hub
+                            </div>
+                            {globalActions.slice(0, q ? 6 : 4).map((act) => {
+                              const ActIcon = act.icon;
+                              return (
+                                <div
+                                  key={act.id}
+                                  className="palette-item"
+                                  onClick={() => {
+                                    setShowPalette(false);
+                                    act.run();
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                    <ActIcon size={15} style={{ color: 'var(--accent)' }} />
+                                    <span style={{ fontSize: 13 }}>{act.label}</span>
+                                  </div>
+                                  <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Abrir</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <div className="palette-hint">
@@ -6890,7 +7997,16 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 290, overflowY: 'auto' }}>
+                  <div className="routine-steps-header">
+                    <span>Projeto</span>
+                    <span>Comando</span>
+                    <span title="Espera essa porta TCP responder antes do próximo passo">Aguardar Porta</span>
+                    <span title="Pausa extra em milissegundos">Delay (ms)</span>
+                    <span title="Abrir localhost no navegador">URL</span>
+                    <span>Ordem</span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 280, overflowY: 'auto' }}>
                     {(editingRoutine.steps || []).map((st, idx) => (
                       <div key={st.id} className="routine-step-row">
                         <select
@@ -7082,6 +8198,18 @@ export default function App() {
                                 </button>
                               </>
                             )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={`Copiar Deep Link: projecthub://routine/${rtn.id}`}
+                              onClick={async () => {
+                                const link = `projecthub://routine/${encodeURIComponent(rtn.id)}`;
+                                await navigator.clipboard.writeText(link);
+                                showToast(`Deep link da rotina copiado: ${link}`);
+                              }}
+                            >
+                              <Link2 size={13} />
+                            </button>
                             <button
                               type="button"
                               className="icon-btn"

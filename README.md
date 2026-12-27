@@ -19,12 +19,12 @@ O próprio **Project Hub** verifica a aba **Releases** do GitHub ao abrir (ou em
 ---
 
 ## Principais Recursos
-- **Atalhos em 1 clique:** Abre qualquer projeto no **Antigravity IDE**, **VS Code**, **CMD / PowerShell / Windows Terminal** ou no explorador embutido.
-- **Git & GitHub automatizados:** Branch, alterações pendentes, indicador `↑/↓`, `git diff` colorido, troca de branch, padrão automático de commits, **Commit + Push em 1 clique**, **Pull Todos**, **Clonar do GitHub** e **Publicar novo repositório no GitHub**.
-- **Servidor & Console embutidos:** Start/Stop de servidores e múltiplos processos (*Subir Stack*) com logs ao vivo e detecção automática de links `localhost`.
-- **Identidade visual & personalização:** Cor, ícone (emoji ou imagem), banner/capa, 5 paletas com gradiente ambiente, fundo transparente (para ver wallpaper animado / Rainmeter), wallpaper de imagem ou vídeo sem áudio (com histórico dos últimos 3 fundos), cards (`P`/`M`/`G`) ou lista expansível, múltiplos Workspaces salvos e Drag & Drop.
-- **Produtividade:** Command Palette (`Ctrl+K` / `Alt+Space` global), **Mini-Widget de Desktop**, System Tray, Iniciar com o Windows, Explorador de Arquivos com Syntax Highlighting, `README.md` editável, Editor de `.env`, Limpeza de `node_modules`/`.venv`, Painel de Comandos Rápidos, Heatmap de Atividade Dev (com Streak Freeze) e integração com o **[Dayflow](https://daflow-dun.vercel.app)**.
-- **Modo Local `.projecthub/`:** Salve tarefas, links e identidade dentro do próprio projeto (com `AI_GUIDE.md` para IAs e controle no `.gitignore`) para sincronizar entre PCs via Git.
+- **Atalhos em 1 clique:** Abre qualquer projeto no **Antigravity IDE**, **VS Code**, **CMD / PowerShell / Windows Terminal** ou no explorador embutido, além de menu rápido **`⋮`** por card.
+- **Git & GitHub automatizados:** Branch, alterações pendentes, indicador `↑/↓`, `git diff` colorido, **Git Stash visual**, troca de branch, padrão automático de commits, **Commit + Push em 1 clique**, **Pull Todos**, **Clonar do GitHub**, **Publicar novo repositório** e **Status do GitHub (Actions / PRs / Issues)** no card.
+- **Servidor, Terminal & Docker embutidos:** Start/Restart/Stop de servidores, detecção proativa de conflito de porta, múltiplos processos (*Subir Stack*), **Terminal Interativo embutido (`xterm.js` + `node-pty`)**, controles **Docker Compose** (`Up` / `Down` / `Restart` / `Logs`), **Portas Ativas** com busca/filtros/ordenação e **Rotinas Interligadas** multi-projeto.
+- **Identidade visual & personalização:** Cor, ícone (emoji ou imagem), banner/capa, **10 temas prontos + Criador de Tema Personalizado** com contraste automático, cor de destaque livre, fundo transparente, wallpaper de imagem ou vídeo sem áudio, cards (`P`/`M`/`G`) ou lista expansível, múltiplos Workspaces e Drag & Drop.
+- **Produtividade:** Command Palette (`Ctrl+K` / `Alt+Space` global), **Painel "Onde eu parei?"** com kit de IA (`.projecthub/AI_GUIDE.md` + `handoff.cjs`), **Time Tracking Passivo** + relatório de horas por projeto, **Deep Links (`projecthub://`)**, **Health Check** de dependências e `.env`, **Mini-Widget de Desktop**, System Tray, Heatmap de Atividade Dev e integração com o **[Dayflow](https://daflow-dun.vercel.app)**.
+- **Modo Local `.projecthub/`:** Salve tarefas, links, projetos interligados, identidade e registros de handoff dentro do próprio projeto (com `AI_GUIDE.md` e `handoff.cjs` para IAs e controle no `.gitignore`) para sincronizar entre PCs via Git.
 
 ---
 

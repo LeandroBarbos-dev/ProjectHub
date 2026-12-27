@@ -309,6 +309,10 @@ async function scanProjects(rootDir, metaMap = {}) {
       const hasPythonManifest = entryNamesLower.has('requirements.txt') || entryNamesLower.has('pyproject.toml');
       const hasVenv = entryNamesLower.has('.venv') || entryNamesLower.has('venv');
       const needsPythonDeps = hasPythonManifest && !hasVenv;
+      const composeCandidates = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
+      const composeEntry = entries.find((e) => e.isFile() && composeCandidates.includes(e.name.toLowerCase()));
+      const hasCompose = Boolean(composeEntry);
+      const hasDockerfile = entryNamesLower.has('dockerfile');
       const envHealth = detectEnvHealth(fullPath, entries, git.isGit);
       const centralMeta = metaMap[folder.name] || {};
       const localMeta = readLocalProjectMeta(fullPath);
@@ -345,11 +349,16 @@ async function scanProjects(rootDir, metaMap = {}) {
         tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
         links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
         notes: savedMeta.notes || '',
+        aiHandoff: savedMeta.aiHandoff && typeof savedMeta.aiHandoff === 'object' ? savedMeta.aiHandoff : null,
+        hasAiHandoffScript: fs.existsSync(path.join(fullPath, '.projecthub', 'handoff.cjs')),
         mtimeMs,
         fileCount: entries.length,
         needsNpmInstall,
         needsPythonDeps,
         hasRequirementsTxt: entryNamesLower.has('requirements.txt'),
+        hasCompose,
+        composeFile: composeEntry ? composeEntry.name : '',
+        hasDockerfile,
         envHealth,
         git,
         hasReadme,

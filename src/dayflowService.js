@@ -137,6 +137,7 @@ export function subscribeDayflowData(uid, onUpdate) {
     todayMinutes: 0,
     todayLogsCount: 0,
     todayLogs: [],
+    recentLogs: [],
     dayBlocks: [],
     goals: [],
     notes: [],
@@ -191,6 +192,7 @@ export function subscribeDayflowData(uid, onUpdate) {
       state.todayMinutes = Math.round(totalSec / 60);
       state.todayLogsCount = todayLogs.length;
       state.todayLogs = todayLogs;
+      state.recentLogs = allLogs;
       state.streak = sd.streak;
       state.freezes = sd.freezes;
       state.nextFreezeIn = sd.nextFreezeIn;

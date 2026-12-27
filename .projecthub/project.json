@@ -1,0 +1,42 @@
+{
+  "displayName": "Project Hub",
+  "description": "Launcher visual e Dev Hub em Electron + React para gerenciar projetos locais, Git, arquivos e servidores.",
+  "color": "#f43f5e",
+  "banner": "linear-gradient(135deg, #312e81 0%, #6366f1 50%, #ec4899 100%)",
+  "status": "active",
+  "tags": [
+    "Node.js",
+    "Electron",
+    "React",
+    "Vite"
+  ],
+  "runCommand": "npm start",
+  "tasks": [],
+  "links": [
+    {
+      "id": "1766780000001",
+      "label": "GitHub",
+      "url": "https://github.com/LeandroBarbos-dev/ProjectHub"
+    },
+    {
+      "id": "1766780000002",
+      "label": "Releases",
+      "url": "https://github.com/LeandroBarbos-dev/ProjectHub/releases/latest"
+    }
+  ],
+  "notes": "Versão 1.2.0 publicada com Blocos 1 a 4 completos, kit de handoff IA e 10 temas + tema personalizado.",
+  "aiHandoff": {
+    "summary": "Implementados os Blocos 1 a 4 (Portas com filtros/busca/ordenação, Health Check deps/.env, Scripts no card, Git Stash, Projetos Interligados & Rotinas, Onde eu parei + kit handoff IA, Conflito de porta + Reiniciar, GitHub Actions/PRs/Issues no card, Docker Compose, Deep Links projecthub://, Terminal interativo xterm+node-pty, Time Tracking passivo), menu ⋮ nos cards, 10 temas + Tema Personalizado com contraste automático e build/release v1.2.0.",
+    "nextSteps": [
+      "Testar todos os novos recursos no app instalado (v1.2.0) e validar auto-updater",
+      "Testar Terminal Interativo (PowerShell/CMD) e Docker Compose em um projeto real",
+      "Verificar Deep Links projecthub:// via Win+R ou Notion/Obsidian"
+    ],
+    "blockers": "",
+    "updatedBy": "Antigravity",
+    "updatedAt": "2026-12-27T01:06:15.395Z",
+    "gitBranch": "main",
+    "gitLastCommit": "",
+    "dirtyFilesCount": 11
+  }
+}

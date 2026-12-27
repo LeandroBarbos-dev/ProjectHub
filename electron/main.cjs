@@ -9,6 +9,12 @@ const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const { scanProjects, readReadmeContent } = require('./projectScanner.cjs');
 const { detectInstalledEditors, openWithEditor } = require('./editors.cjs');
+let nodePty = null;
+try {
+  nodePty = require('node-pty');
+} catch {
+  nodePty = null;
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -36,6 +42,7 @@ function compareSemver(a, b) {
   return 0;
 }
 const runningProcesses = new Map(); // projectId -> { child, command, logs: string[] }
+const ptySessions = new Map(); // sessionId -> { pty, projectId, title, cwd, shellName, buffer }
 let mainWindow = null;
 let widgetWindow = null;
 let appTray = null;
@@ -43,6 +50,60 @@ let isQuitting = false;
 let rootWatchers = [];
 let watchDebounceTimer = null;
 let localServerUrl = null;
+let pendingDeepLink = null;
+const githubHealthCache = new Map(); // repoKey -> { ts, data }
+
+function parseDeepLinkUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.toLowerCase().startsWith('projecthub://')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const action = (parsed.hostname || '').toLowerCase();
+    const target = decodeURIComponent((parsed.pathname || '').replace(/^\/+/, ''));
+    if (!action) return null;
+    return { action, target, rawUrl };
+  } catch {
+    return null;
+  }
+}
+
+function dispatchDeepLink(rawUrl) {
+  const parsed = parseDeepLinkUrl(rawUrl);
+  if (!parsed) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (mainWindow.webContents && !mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.send('ui:deepLink', parsed);
+      pendingDeepLink = null;
+      return;
+    }
+  }
+  pendingDeepLink = parsed;
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const deepArg = (argv || []).find((a) => typeof a === 'string' && a.toLowerCase().startsWith('projecthub://'));
+    if (deepArg) {
+      dispatchDeepLink(deepArg);
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  dispatchDeepLink(url);
+});
 
 function startLocalStaticServer() {
   if (localServerUrl) return Promise.resolve(localServerUrl);
@@ -182,14 +243,35 @@ function writeJsonStore(filename, data) {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
 }
 
-const AI_GUIDE_CONTENT = `# Project Hub — Guia para IAs (.projecthub/project.json)
+const DEFAULT_AI_HANDOFF_INSTRUCTIONS =
+  'Responda em português, seja objetivo no resumo do que foi implementado, liste 2 a 4 próximos passos práticos e registre se os testes/builds passaram.';
 
-Este projeto usa o **Project Hub** para gerenciar identidade visual, tarefas, links, comandos e anotações localmente na pasta \`.projecthub/\`.
+function buildAiGuideContent(customInstructions = '') {
+  const instructions = (customInstructions || DEFAULT_AI_HANDOFF_INSTRUCTIONS).trim();
+  return `# Project Hub — Guia para IAs (.projecthub/project.json)
 
-## Como ler e atualizar este arquivo
-Qualquer agente de IA (Antigravity, Copilot, Cursor, etc.) pode ler e editar \`.projecthub/project.json\` diretamente para acompanhar o progresso do projeto.
+Este projeto usa o **Project Hub** para gerenciar identidade visual, tarefas, links, comandos, anotações e resumo de retomada ("Onde eu parei?") na pasta \`.projecthub/\`.
 
-### Estrutura do \`project.json\`
+## Como ler e atualizar este projeto
+Qualquer agente de IA (Antigravity, Copilot, Cursor, Claude Code, etc.) pode acompanhar e registrar seu progresso de duas formas:
+
+### Opção 1 (Recomendada): Executar o script \`handoff.cjs\`
+Ao finalizar uma sessão ou tarefa importante, rode no terminal na raiz do projeto:
+
+\`\`\`bash
+node .projecthub/handoff.cjs --summary "Resumo claro do que foi feito" --next "Próximo passo 1" --next "Próximo passo 2" --agent "Antigravity"
+\`\`\`
+
+Flags disponíveis:
+- \`--summary "..."\` (\`-s\`): resumo do estado atual / onde parou.
+- \`--next "..."\` (\`-n\`): próximo passo sugerido (pode repetir várias vezes).
+- \`--blocker "..."\` (\`-b\`): bloqueio ou pendência encontrada (use \`--clear-blockers\` para limpar).
+- \`--done-task "trecho"\`: marca como concluída em \`tasks\` a tarefa que contiver esse texto.
+- \`--agent "Nome"\` (\`-a\`): nome do agente/modelo que atualizou.
+
+O script preserva os campos existentes, lê \`git status\` / último commit e atualiza automaticamente \`.projecthub/project.json\` (\`aiHandoff\`) e \`.projecthub/HANDOFF.md\`.
+
+### Opção 2: Editar \`.projecthub/project.json\` diretamente
 \`\`\`json
 {
   "displayName": "Nome exibido no card",
@@ -201,6 +283,7 @@ Qualquer agente de IA (Antigravity, Copilot, Cursor, etc.) pode ler e editar \`.
   "runCommand": "npm run dev",
   "pinned": false,
   "archived": false,
+  "linkedProjectIds": [],
   "tasks": [
     {
       "id": "1734000000000",
@@ -215,7 +298,14 @@ Qualquer agente de IA (Antigravity, Copilot, Cursor, etc.) pode ler e editar \`.
       "url": "https://github.com/..."
     }
   ],
-  "notes": "Anotações gerais do projeto"
+  "notes": "Anotações gerais do projeto",
+  "aiHandoff": {
+    "summary": "Resumo objetivo de onde o desenvolvimento parou",
+    "nextSteps": ["Próximo passo 1", "Próximo passo 2"],
+    "blockers": "",
+    "updatedBy": "Antigravity",
+    "updatedAt": "2026-01-01T12:00:00.000Z"
+  }
 }
 \`\`\`
 
@@ -225,7 +315,108 @@ Qualquer agente de IA (Antigravity, Copilot, Cursor, etc.) pode ler e editar \`.
 3. **Para concluir uma tarefa**: altere \`done\` de \`false\` para \`true\` no item correspondente.
 4. **Valores válidos para \`status\`**: \`"active"\`, \`"paused"\` ou \`"done"\`.
 5. Mantenha o JSON válido e codificado em UTF-8.
+
+## Instruções personalizadas do usuário
+${instructions}
 `;
+}
+
+const AI_HANDOFF_SCRIPT_CONTENT = [
+  "#!/usr/bin/env node",
+  "const fs = require('fs');",
+  "const path = require('path');",
+  "const { execSync } = require('child_process');",
+  "",
+  "const hubDir = __dirname;",
+  "const projectRoot = path.resolve(hubDir, '..');",
+  "const jsonPath = path.join(hubDir, 'project.json');",
+  "const handoffMdPath = path.join(hubDir, 'HANDOFF.md');",
+  "",
+  "const args = process.argv.slice(2);",
+  "if (args.includes('--help') || args.includes('-h')) {",
+  "  console.log('Uso: node .projecthub/handoff.cjs --summary \"...\" [--next \"...\"] [--blocker \"...\"] [--clear-blockers] [--done-task \"...\"] [--agent \"Antigravity\"]');",
+  "  process.exit(0);",
+  "}",
+  "",
+  "let summary = '';",
+  "const nextSteps = [];",
+  "let blocker = null;",
+  "let clearBlockers = false;",
+  "let agent = 'Agente IA';",
+  "const doneMatches = [];",
+  "",
+  "for (let i = 0; i < args.length; i += 1) {",
+  "  const arg = args[i];",
+  "  const nextVal = args[i + 1];",
+  "  if ((arg === '--summary' || arg === '-s') && nextVal !== undefined) { summary = nextVal; i += 1; }",
+  "  else if ((arg === '--next' || arg === '-n') && nextVal !== undefined) { nextSteps.push(nextVal); i += 1; }",
+  "  else if ((arg === '--blocker' || arg === '-b') && nextVal !== undefined) { blocker = nextVal; i += 1; }",
+  "  else if (arg === '--clear-blockers') { clearBlockers = true; }",
+  "  else if ((arg === '--agent' || arg === '-a') && nextVal !== undefined) { agent = nextVal; i += 1; }",
+  "  else if (arg === '--done-task' && nextVal !== undefined) { doneMatches.push(nextVal.toLowerCase()); i += 1; }",
+  "}",
+  "",
+  "function runGit(cmd) {",
+  "  try { return execSync(cmd, { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }",
+  "  catch { return ''; }",
+  "}",
+  "",
+  "const gitBranch = runGit('git rev-parse --abbrev-ref HEAD');",
+  "const gitLastCommit = runGit('git log -1 --format=%h|%s');",
+  "const gitStatusRaw = runGit('git status --short');",
+  "const dirtyFiles = gitStatusRaw ? gitStatusRaw.split(/\\r?\\n/).filter(Boolean) : [];",
+  "",
+  "let data = {};",
+  "if (fs.existsSync(jsonPath)) {",
+  "  try { data = JSON.parse(fs.readFileSync(jsonPath, 'utf8')); } catch { data = {}; }",
+  "}",
+  "",
+  "if (doneMatches.length > 0 && Array.isArray(data.tasks)) {",
+  "  data.tasks = data.tasks.map((t) => {",
+  "    const txt = String(t.text || '').toLowerCase();",
+  "    if (doneMatches.some((m) => txt.includes(m))) return { ...t, done: true };",
+  "    return t;",
+  "  });",
+  "}",
+  "",
+  "const prevHandoff = (data.aiHandoff && typeof data.aiHandoff === 'object') ? data.aiHandoff : {};",
+  "const nowIso = new Date().toISOString();",
+  "const nextHandoff = {",
+  "  summary: summary || prevHandoff.summary || (gitLastCommit ? `Último commit: ${gitLastCommit}` : 'Sessão registrada'),",
+  "  nextSteps: nextSteps.length > 0 ? nextSteps : (Array.isArray(prevHandoff.nextSteps) ? prevHandoff.nextSteps : []),",
+  "  blockers: clearBlockers ? '' : (blocker !== null ? blocker : (prevHandoff.blockers || '')),",
+  "  updatedBy: agent || prevHandoff.updatedBy || 'Agente IA',",
+  "  updatedAt: nowIso,",
+  "  gitBranch: gitBranch || '',",
+  "  gitLastCommit: gitLastCommit || '',",
+  "  dirtyFilesCount: dirtyFiles.length,",
+  "};",
+  "",
+  "data.aiHandoff = nextHandoff;",
+  "fs.writeFileSync(jsonPath, JSON.stringify(data, null, 2), 'utf8');",
+  "",
+  "const pendingTasks = Array.isArray(data.tasks) ? data.tasks.filter((t) => !t.done).map((t) => `- [ ] ${t.text}`) : [];",
+  "const mdLines = [",
+  "  `# Onde eu parei — ${data.displayName || path.basename(projectRoot)}`,",
+  "  `Atualizado em **${nowIso}** por **${nextHandoff.updatedBy}**`,",
+  "  '',",
+  "  '## Resumo',",
+  "  nextHandoff.summary,",
+  "  '',",
+  "  '## Próximos passos',",
+  "  ...(nextHandoff.nextSteps.length ? nextHandoff.nextSteps.map((s) => `- ${s}`) : ['- Nenhum próximo passo informado.']),",
+  "  ...(nextHandoff.blockers ? ['', '## Bloqueios', nextHandoff.blockers] : []),",
+  "  '',",
+  "  '## Estado do Git',",
+  "  gitBranch ? `- Branch: \\`${gitBranch}\\`` : '- Sem repositório Git detectado',",
+  "  ...(gitLastCommit ? [`- Último commit: \\`${gitLastCommit}\\``] : []),",
+  "  `- Arquivos modificados no momento: ${dirtyFiles.length}`,",
+  "  ...(pendingTasks.length ? ['', '## Tarefas pendentes (.projecthub/project.json)', ...pendingTasks] : []),",
+  "];",
+  "fs.writeFileSync(handoffMdPath, mdLines.join('\\n') + '\\n', 'utf8');",
+  "console.log('Handoff atualizado em .projecthub/project.json e .projecthub/HANDOFF.md');",
+  "",
+].join('\n');
 
 function dehydrateAssetUrl(projectPath, value) {
   if (typeof value !== 'string') return value;
@@ -284,7 +475,7 @@ async function getDirSizeBytesAsync(dirPath, maxDepth = 5, depth = 0) {
   return total;
 }
 
-function writeLocalProjectHub(projectPath, data) {
+function writeLocalProjectHub(projectPath, data, { forceRefreshKit = false } = {}) {
   const hubDir = path.join(projectPath, '.projecthub');
   fs.mkdirSync(hubDir, { recursive: true });
   const cleanData = {
@@ -294,9 +485,14 @@ function writeLocalProjectHub(projectPath, data) {
   };
   delete cleanData.storageMode;
   fs.writeFileSync(path.join(hubDir, 'project.json'), JSON.stringify(cleanData, null, 2), 'utf8');
+  const settings = readJsonStore('settings.json', {});
   const guidePath = path.join(hubDir, 'AI_GUIDE.md');
-  if (!fs.existsSync(guidePath)) {
-    fs.writeFileSync(guidePath, AI_GUIDE_CONTENT, 'utf8');
+  if (forceRefreshKit || !fs.existsSync(guidePath)) {
+    fs.writeFileSync(guidePath, buildAiGuideContent(settings.aiHandoffInstructions), 'utf8');
+  }
+  const scriptPath = path.join(hubDir, 'handoff.cjs');
+  if (forceRefreshKit || !fs.existsSync(scriptPath)) {
+    fs.writeFileSync(scriptPath, AI_HANDOFF_SCRIPT_CONTENT, 'utf8');
   }
 }
 
@@ -594,6 +790,16 @@ function registerGlobalShortcuts() {
 }
 
 app.whenReady().then(() => {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('projecthub', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('projecthub');
+  }
+  const initialDeepArg = (process.argv || []).find((a) => typeof a === 'string' && a.toLowerCase().startsWith('projecthub://'));
+  if (initialDeepArg) {
+    pendingDeepLink = parseDeepLinkUrl(initialDeepArg);
+  }
+
   protocol.handle('hub', (request) => {
     const url = new URL(request.url);
     let resolvedTarget = '';
@@ -674,6 +880,9 @@ app.whenReady().then(() => {
       workspaces: getDefaultWorkspaces(saved),
       theme: saved.theme || 'dark',
       accentColor: saved.accentColor || '',
+      customTheme: saved.customTheme && typeof saved.customTheme === 'object'
+        ? saved.customTheme
+        : { base: 'dark', bg: '#0d1117', card: '#161b22', accent: '#58a6ff' },
       wallpaper: saved.wallpaper || '',
       recentWallpapers: Array.isArray(saved.recentWallpapers) ? saved.recentWallpapers.slice(0, 3) : [],
       wallpaperBlur: typeof saved.wallpaperBlur === 'number' ? saved.wallpaperBlur : 8,
@@ -705,6 +914,9 @@ app.whenReady().then(() => {
       snippets: Array.isArray(saved.snippets) ? saved.snippets : null,
       ignoredPortProcesses: Array.isArray(saved.ignoredPortProcesses) ? saved.ignoredPortProcesses : [],
       routines: Array.isArray(saved.routines) ? saved.routines : [],
+      aiHandoffInstructions: typeof saved.aiHandoffInstructions === 'string' && saved.aiHandoffInstructions.trim()
+        ? saved.aiHandoffInstructions
+        : DEFAULT_AI_HANDOFF_INSTRUCTIONS,
       githubToken: saved.githubToken || '',
       githubUser: saved.githubUser || '',
     };
@@ -863,6 +1075,35 @@ app.whenReady().then(() => {
     metaMap[projectId] = merged;
     writeJsonStore('projects-meta.json', metaMap);
     return merged;
+  });
+
+  ipcMain.handle('projects:refreshAiKit', (_event, projectId) => {
+    try {
+      const settings = readJsonStore('settings.json', {});
+      const rootDir = settings.rootDir || '';
+      const projectPath = path.join(rootDir, projectId);
+      if (!rootDir || !fs.existsSync(projectPath)) {
+        return { ok: false, error: 'Pasta do projeto não encontrada.' };
+      }
+      const metaMap = readJsonStore('projects-meta.json', {});
+      const centralCurrent = metaMap[projectId] || {};
+      const localJsonPath = path.join(projectPath, '.projecthub', 'project.json');
+      let localCurrent = {};
+      if (fs.existsSync(localJsonPath)) {
+        try {
+          localCurrent = JSON.parse(fs.readFileSync(localJsonPath, 'utf8'));
+        } catch {
+          localCurrent = {};
+        }
+      }
+      const merged = { ...centralCurrent, ...localCurrent, storageMode: 'local' };
+      writeLocalProjectHub(projectPath, merged, { forceRefreshKit: true });
+      metaMap[projectId] = { ...centralCurrent, storageMode: 'local' };
+      writeJsonStore('projects-meta.json', metaMap);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
 
   ipcMain.handle('projects:setGitIgnore', (_event, projectPath, ignore) => {
@@ -1770,6 +2011,169 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('app:consumePendingDeepLink', () => {
+    const next = pendingDeepLink;
+    pendingDeepLink = null;
+    return next;
+  });
+
+  const parseGitHubOwnerRepo = (remoteUrl) => {
+    if (!remoteUrl || typeof remoteUrl !== 'string') return null;
+    const m = remoteUrl.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i);
+    if (!m) return null;
+    return { owner: m[1], repo: m[2] };
+  };
+
+  const fetchGitHubRepoHealth = async (remoteUrl, token, forceRefresh = false) => {
+    const parsed = parseGitHubOwnerRepo(remoteUrl);
+    if (!parsed) return { ok: false, error: 'URL não é do GitHub.' };
+    const cacheKey = `${parsed.owner}/${parsed.repo}`.toLowerCase();
+    const cached = githubHealthCache.get(cacheKey);
+    const ttl = cached?.data?.ok ? 5 * 60 * 1000 : 2 * 60 * 1000;
+    if (!forceRefresh && cached && Date.now() - cached.ts < ttl) {
+      return cached.data;
+    }
+
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ProjectHub-Electron',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+
+    try {
+      const base = `https://api.github.com/repos/${parsed.owner}/${parsed.repo}`;
+      const [repoRes, pullsRes, runsRes] = await Promise.all([
+        fetch(base, { headers }),
+        fetch(`${base}/pulls?state=open&per_page=30`, { headers }),
+        fetch(`${base}/actions/runs?per_page=1`, { headers }),
+      ]);
+
+      if (!repoRes.ok) {
+        const errData = { ok: false, error: `GitHub HTTP ${repoRes.status}` };
+        githubHealthCache.set(cacheKey, { ts: Date.now(), data: errData });
+        return errData;
+      }
+      const repoJson = await repoRes.json();
+      const pullsJson = pullsRes.ok ? await pullsRes.json() : [];
+      const runsJson = runsRes.ok ? await runsRes.json() : { workflow_runs: [] };
+
+      const openPrs = Array.isArray(pullsJson) ? pullsJson.length : 0;
+      const totalOpen = Number(repoJson.open_issues_count) || 0;
+      const openIssues = Math.max(0, totalOpen - openPrs);
+
+      const latestRun = Array.isArray(runsJson.workflow_runs) ? runsJson.workflow_runs[0] : null;
+      let ciStatus = 'none';
+      if (latestRun) {
+        if (latestRun.status !== 'completed') ciStatus = 'in_progress';
+        else if (latestRun.conclusion === 'success') ciStatus = 'success';
+        else if (latestRun.conclusion === 'failure' || latestRun.conclusion === 'timed_out') ciStatus = 'failure';
+        else if (latestRun.conclusion === 'cancelled') ciStatus = 'cancelled';
+      }
+
+      const data = {
+        ok: true,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        htmlUrl: repoJson.html_url || `https://github.com/${parsed.owner}/${parsed.repo}`,
+        openPrs,
+        openIssues,
+        ciStatus,
+        ciName: latestRun?.name || '',
+        ciUrl: latestRun?.html_url || `${repoJson.html_url || ''}/actions`,
+      };
+      githubHealthCache.set(cacheKey, { ts: Date.now(), data });
+      return data;
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  };
+
+  ipcMain.handle('github:repoHealth', async (_event, remoteUrl, forceRefresh = false) => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    return fetchGitHubRepoHealth(remoteUrl, token, forceRefresh);
+  });
+
+  ipcMain.handle('github:batchHealth', async (_event, items = [], forceRefresh = false) => {
+    const settings = readJsonStore('settings.json', {});
+    const token = (settings.githubToken || '').trim();
+    const list = (Array.isArray(items) ? items : []).slice(0, 24);
+    const results = {};
+    const chunkSize = 4;
+    for (let i = 0; i < list.length; i += chunkSize) {
+      const chunk = list.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map(async (item) => {
+          if (!item?.id || !item?.remoteUrl) return;
+          const res = await fetchGitHubRepoHealth(item.remoteUrl, token, forceRefresh);
+          if (res.ok) results[item.id] = res;
+        })
+      );
+    }
+    return { ok: true, results };
+  });
+
+  ipcMain.handle('docker:status', async (_event, projectPath) => {
+    try {
+      const { stdout } = await execFileAsync('docker', ['compose', 'ps', '--format', 'json'], {
+        cwd: projectPath,
+        timeout: 4500,
+        windowsHide: true,
+      });
+      const raw = (stdout || '').trim();
+      let parsedList = [];
+      if (raw) {
+        if (raw.startsWith('[')) {
+          parsedList = JSON.parse(raw);
+        } else {
+          parsedList = raw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => {
+              try {
+                return JSON.parse(l);
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean);
+        }
+      }
+      const services = parsedList.map((s) => ({
+        name: s.Service || s.Name || 'service',
+        state: (s.State || '').toLowerCase(),
+        status: s.Status || s.State || '',
+        ports: s.Ports || '',
+      }));
+      return { ok: true, available: true, services };
+    } catch (err) {
+      const msg = String(err.stderr || err.message || '');
+      const offline = /cannot connect|is the docker daemon running|not recognized|enoent/i.test(msg);
+      return { ok: false, available: !offline, services: [], error: msg.trim() };
+    }
+  });
+
+  ipcMain.handle('docker:action', async (_event, projectPath, action) => {
+    const allowed = {
+      up: ['compose', 'up', '-d'],
+      down: ['compose', 'down'],
+      restart: ['compose', 'restart'],
+    };
+    const args = allowed[action];
+    if (!args) return { ok: false, error: 'Ação Docker inválida.' };
+    try {
+      const { stdout, stderr } = await execFileAsync('docker', args, {
+        cwd: projectPath,
+        timeout: 60000,
+        windowsHide: true,
+      });
+      return { ok: true, output: [stdout, stderr].filter(Boolean).join('\n').trim() || `docker ${args.join(' ')} concluído.` };
+    } catch (err) {
+      return { ok: false, error: [err.stderr, err.message].filter(Boolean).join('\n').trim() };
+    }
+  });
+
   ipcMain.handle('projects:clone', async (_event, { repoUrl, folderName, openWith }) => {
     const url = (repoUrl || '').trim();
     if (!url) return { ok: false, error: 'URL do repositório vazia.' };
@@ -1984,6 +2388,29 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
+  const recordRunnerTimeSession = (projectId, entry) => {
+    if (!entry || !entry.startedAt) return;
+    const endTime = Date.now();
+    const durationSeconds = Math.round((endTime - entry.startedAt) / 1000);
+    if (durationSeconds < 5) return;
+    const baseProjectId = String(projectId).split('::')[0];
+    const store = readJsonStore('time-tracking.json', { entries: [] });
+    const entries = Array.isArray(store.entries) ? store.entries : [];
+    const cutoff = endTime - 90 * 24 * 60 * 60 * 1000;
+    const pruned = entries.filter((e) => (e.endTime || 0) >= cutoff).slice(-1999);
+    pruned.push({
+      id: `rt_${endTime}_${Math.random().toString(36).slice(2, 6)}`,
+      projectId,
+      baseProjectId,
+      startTime: entry.startedAt,
+      endTime,
+      durationSeconds,
+      date: new Date(entry.startedAt).toISOString().slice(0, 10),
+      command: entry.command || '',
+    });
+    writeJsonStore('time-tracking.json', { entries: pruned });
+  };
+
   const startRunnerProcess = (projectId, projectPath, command) => {
     if (!command || !command.trim()) return { ok: false, error: 'Comando vazio' };
     if (runningProcesses.has(projectId)) {
@@ -1996,7 +2423,16 @@ app.whenReady().then(() => {
       windowsHide: true,
     });
 
-    const entry = { child, pid: child.pid, projectPath, command, logs: [`$ ${command}\n`], detectedUrl: null, detectedPort: null };
+    const entry = {
+      child,
+      pid: child.pid,
+      projectPath,
+      command,
+      startedAt: Date.now(),
+      logs: [`$ ${command}\n`],
+      detectedUrl: null,
+      detectedPort: null,
+    };
     runningProcesses.set(projectId, entry);
 
     const stripAnsi = (str) => str.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
@@ -2039,6 +2475,7 @@ app.whenReady().then(() => {
 
     child.on('close', (code) => {
       pushLog(`\n[Processo encerrado com código ${code ?? 0}]\n`);
+      recordRunnerTimeSession(projectId, entry);
       runningProcesses.delete(projectId);
       broadcastToWindows('runner:status', { projectId, running: false });
       if (code && code !== 0) {
@@ -2301,6 +2738,147 @@ app.whenReady().then(() => {
     return runGitCommand(projectPath, ['commit', '-m', message]);
   });
 
+  // Embedded Interactive Terminal (node-pty)
+  ipcMain.handle('pty:available', () => ({ available: Boolean(nodePty) }));
+
+  ipcMain.handle('pty:list', (_event, projectId) => {
+    const list = [];
+    for (const [sessionId, s] of ptySessions.entries()) {
+      if (!projectId || s.projectId === projectId) {
+        list.push({
+          sessionId,
+          projectId: s.projectId,
+          title: s.title,
+          shellName: s.shellName,
+          cwd: s.cwd,
+          buffer: s.buffer,
+        });
+      }
+    }
+    return list;
+  });
+
+  ipcMain.handle('pty:create', (_event, { projectId, cwd, shellType, cols, rows, title } = {}) => {
+    if (!nodePty) {
+      return { ok: false, error: 'node-pty não disponível neste ambiente.' };
+    }
+    const targetCwd = cwd && fs.existsSync(cwd) ? cwd : app.getPath('home');
+    const chosen = shellType === 'cmd' ? 'cmd.exe' : 'powershell.exe';
+    const shellLabel = chosen === 'cmd.exe' ? 'CMD' : 'PowerShell';
+    const sessionId = `pty_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    try {
+      const ptyProc = nodePty.spawn(chosen, chosen === 'powershell.exe' ? ['-NoLogo'] : [], {
+        name: 'xterm-256color',
+        cols: Math.max(20, Number(cols) || 90),
+        rows: Math.max(6, Number(rows) || 24),
+        cwd: targetCwd,
+        env: process.env,
+      });
+
+      const sessionObj = {
+        pty: ptyProc,
+        projectId: projectId || 'global',
+        title: title || shellLabel,
+        shellName: shellLabel,
+        cwd: targetCwd,
+        buffer: '',
+      };
+      ptySessions.set(sessionId, sessionObj);
+
+      ptyProc.onData((data) => {
+        sessionObj.buffer = (sessionObj.buffer + data).slice(-45000);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('pty:data', { sessionId, data });
+        }
+      });
+
+      ptyProc.onExit(({ exitCode }) => {
+        ptySessions.delete(sessionId);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('pty:exit', { sessionId, exitCode });
+        }
+      });
+
+      return {
+        ok: true,
+        session: {
+          sessionId,
+          projectId: sessionObj.projectId,
+          title: sessionObj.title,
+          shellName: sessionObj.shellName,
+          cwd: sessionObj.cwd,
+          buffer: '',
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('pty:write', (_event, sessionId, data) => {
+    const session = ptySessions.get(sessionId);
+    if (!session) return { ok: false };
+    session.pty.write(data);
+    return { ok: true };
+  });
+
+  ipcMain.handle('pty:resize', (_event, sessionId, cols, rows) => {
+    const session = ptySessions.get(sessionId);
+    if (!session) return { ok: false };
+    try {
+      session.pty.resize(Math.max(10, Number(cols) || 80), Math.max(4, Number(rows) || 24));
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  ipcMain.handle('pty:kill', (_event, sessionId) => {
+    const session = ptySessions.get(sessionId);
+    if (!session) return { ok: false };
+    try {
+      session.pty.kill();
+    } catch {}
+    ptySessions.delete(sessionId);
+    return { ok: true };
+  });
+
+  // Passive Time Tracking Report
+  ipcMain.handle('analytics:projectTimeReport', (_event, days = 30) => {
+    const store = readJsonStore('time-tracking.json', { entries: [] });
+    const entries = Array.isArray(store.entries) ? store.entries : [];
+    const cutoff = Date.now() - Math.max(1, Number(days) || 30) * 24 * 60 * 60 * 1000;
+
+    const runnerByProject = {};
+    let totalRunnerSeconds = 0;
+
+    for (const e of entries) {
+      if ((e.endTime || 0) < cutoff) continue;
+      const baseId = e.baseProjectId || String(e.projectId || '').split('::')[0];
+      const dur = Number(e.durationSeconds) || 0;
+      runnerByProject[baseId] = (runnerByProject[baseId] || 0) + dur;
+      totalRunnerSeconds += dur;
+    }
+
+    const now = Date.now();
+    for (const [procId, entry] of runningProcesses.entries()) {
+      if (!entry.startedAt) continue;
+      const activeDur = Math.max(0, Math.round((now - Math.max(entry.startedAt, cutoff)) / 1000));
+      if (activeDur < 5) continue;
+      const baseId = String(procId).split('::')[0];
+      runnerByProject[baseId] = (runnerByProject[baseId] || 0) + activeDur;
+      totalRunnerSeconds += activeDur;
+    }
+
+    return {
+      ok: true,
+      days: Number(days) || 30,
+      totalRunnerSeconds,
+      runnerByProject,
+    };
+  });
+
   createWindow();
   setupTray();
   setupAutoUpdater();
@@ -2314,14 +2892,43 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   isQuitting = true;
   globalShortcut.unregisterAll();
-  for (const entry of runningProcesses.values()) {
+  const store = readJsonStore('time-tracking.json', { entries: [] });
+  const entries = Array.isArray(store.entries) ? [...store.entries] : [];
+  let addedTime = false;
+  const endTime = Date.now();
+
+  for (const [procId, entry] of runningProcesses.entries()) {
     try {
+      const durationSeconds = entry.startedAt ? Math.round((endTime - entry.startedAt) / 1000) : 0;
+      if (durationSeconds >= 5) {
+        const baseProjectId = String(procId).split('::')[0];
+        entries.push({
+          id: `rt_${endTime}_${Math.random().toString(36).slice(2, 6)}`,
+          projectId: procId,
+          baseProjectId,
+          startTime: entry.startedAt,
+          endTime,
+          durationSeconds,
+          date: new Date(entry.startedAt).toISOString().slice(0, 10),
+          command: entry.command || '',
+        });
+        addedTime = true;
+      }
       spawn('taskkill', ['/pid', String(entry.child.pid), '/f', '/t'], { windowsHide: true });
     } catch {
       entry.child.kill();
     }
   }
+  if (addedTime) {
+    writeJsonStore('time-tracking.json', { entries: entries.slice(-2000) });
+  }
   runningProcesses.clear();
+  for (const session of ptySessions.values()) {
+    try {
+      session.pty.kill();
+    } catch {}
+  }
+  ptySessions.clear();
 });
 
 app.on('window-all-closed', () => {

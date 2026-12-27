@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('projectHub', {
   scanProjects: () => ipcRenderer.invoke('projects:scan'),
   saveProjectMeta: (projectId, meta) => ipcRenderer.invoke('projects:saveMeta', projectId, meta),
+  refreshAiKit: (projectId) => ipcRenderer.invoke('projects:refreshAiKit', projectId),
   setGitIgnore: (projectPath, ignore) => ipcRenderer.invoke('projects:setGitIgnore', projectPath, ignore),
   readReadme: (projectPath) => ipcRenderer.invoke('projects:readReadme', projectPath),
   saveReadme: (projectPath, content) => ipcRenderer.invoke('projects:saveReadme', projectPath, content),
@@ -54,6 +55,16 @@ contextBridge.exposeInMainWorld('projectHub', {
   publishToGitHub: (payload) => ipcRenderer.invoke('github:publish', payload),
   listGitHubRepos: () => ipcRenderer.invoke('github:listRepos'),
   verifyGitHubToken: (token) => ipcRenderer.invoke('github:verifyToken', token),
+  getGitHubRepoHealth: (remoteUrl, forceRefresh) => ipcRenderer.invoke('github:repoHealth', remoteUrl, forceRefresh),
+  getGitHubBatchHealth: (items, forceRefresh) => ipcRenderer.invoke('github:batchHealth', items, forceRefresh),
+  dockerComposeStatus: (projectPath) => ipcRenderer.invoke('docker:status', projectPath),
+  dockerComposeAction: (projectPath, action) => ipcRenderer.invoke('docker:action', projectPath, action),
+  consumePendingDeepLink: () => ipcRenderer.invoke('app:consumePendingDeepLink'),
+  onDeepLink: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('ui:deepLink', handler);
+    return () => ipcRenderer.removeListener('ui:deepLink', handler);
+  },
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
   pickRootFolder: () => ipcRenderer.invoke('settings:pickFolder'),
@@ -113,4 +124,22 @@ contextBridge.exposeInMainWorld('projectHub', {
   gitActivity: (onlyMine) => ipcRenderer.invoke('git:activity', onlyMine),
   gitPush: (projectPath) => ipcRenderer.invoke('git:push', projectPath),
   gitCommitAll: (projectPath, message) => ipcRenderer.invoke('git:commitAll', projectPath, message),
+
+  ptyAvailable: () => ipcRenderer.invoke('pty:available'),
+  ptyList: (projectId) => ipcRenderer.invoke('pty:list', projectId),
+  ptyCreate: (payload) => ipcRenderer.invoke('pty:create', payload),
+  ptyWrite: (sessionId, data) => ipcRenderer.invoke('pty:write', sessionId, data),
+  ptyResize: (sessionId, cols, rows) => ipcRenderer.invoke('pty:resize', sessionId, cols, rows),
+  ptyKill: (sessionId) => ipcRenderer.invoke('pty:kill', sessionId),
+  onPtyData: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('pty:data', handler);
+    return () => ipcRenderer.removeListener('pty:data', handler);
+  },
+  onPtyExit: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('pty:exit', handler);
+    return () => ipcRenderer.removeListener('pty:exit', handler);
+  },
+  getProjectTimeReport: (days) => ipcRenderer.invoke('analytics:projectTimeReport', days),
 });
