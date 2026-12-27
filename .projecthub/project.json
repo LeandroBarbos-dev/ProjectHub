@@ -1,5 +1,5 @@
 {
-  "displayName": "Project Hub",
+  "displayName": "Solario - Project Hub",
   "description": "Launcher visual e Dev Hub em Electron + React para gerenciar projetos locais, Git, arquivos e servidores.",
   "color": "#f43f5e",
   "banner": "linear-gradient(135deg, #312e81 0%, #6366f1 50%, #ec4899 100%)",
@@ -16,17 +16,17 @@
     {
       "id": "1766780000001",
       "label": "GitHub",
-      "url": "https://github.com/LeandroBarbos-dev/ProjectHub"
+      "url": "https://github.com/LeandroBarbos-dev/Solario"
     },
     {
       "id": "1766780000002",
       "label": "Releases",
-      "url": "https://github.com/LeandroBarbos-dev/ProjectHub/releases/latest"
+      "url": "https://github.com/LeandroBarbos-dev/Solario/releases/latest"
     }
   ],
   "notes": "Versão 1.2.0 publicada com Blocos 1 a 4 completos, kit de handoff IA e 10 temas + tema personalizado.",
   "aiHandoff": {
-    "summary": "Implementados os Blocos 1 a 4 (Portas com filtros/busca/ordenação, Health Check deps/.env, Scripts no card, Git Stash, Projetos Interligados & Rotinas, Onde eu parei + kit handoff IA, Conflito de porta + Reiniciar, GitHub Actions/PRs/Issues no card, Docker Compose, Deep Links projecthub://, Terminal interativo xterm+node-pty, Time Tracking passivo), menu ⋮ nos cards, 10 temas + Tema Personalizado com contraste automático e build/release v1.2.0.",
+    "summary": "Projeto renomeado para Solario - Project Hub (app, docs, instalador, repo local e GitHub LeandroBarbos-dev/Solario) na v1.2.0 com todos os Blocos 1-4, kit IA e temas personalizados.",
     "nextSteps": [
       "Testar todos os novos recursos no app instalado (v1.2.0) e validar auto-updater",
       "Testar Terminal Interativo (PowerShell/CMD) e Docker Compose em um projeto real",
@@ -34,9 +34,9 @@
     ],
     "blockers": "",
     "updatedBy": "Antigravity",
-    "updatedAt": "2026-12-27T01:06:15.395Z",
+    "updatedAt": "2026-12-27T01:56:34.217Z",
     "gitBranch": "main",
     "gitLastCommit": "",
-    "dirtyFilesCount": 11
+    "dirtyFilesCount": 8
   }
 }

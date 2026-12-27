@@ -1925,10 +1925,10 @@ export default function App() {
         <div className="titlebar-left">
           <img
             src="./icon.png"
-            alt="Project Hub"
+            alt="Solario - Project Hub"
             style={{ width: 20, height: 20, borderRadius: 5, objectFit: 'cover' }}
           />
-          <span>Project Hub</span>
+          <span>Solario <span style={{ opacity: 0.55, fontWeight: 500, fontSize: 11.5 }}>• Project Hub</span></span>
         </div>
         <div
           className="titlebar-path"
@@ -2024,7 +2024,7 @@ export default function App() {
             <div className="welcome-badge">🚀</div>
             <div>
               <h1 style={{ fontSize: 30, fontWeight: 750, letterSpacing: '-0.02em' }}>
-                Bem-vindo ao Project Hub
+                Bem-vindo ao Solario
               </h1>
               <p style={{ fontSize: 14.5, color: 'var(--text-muted)', marginTop: 8, maxWidth: 560 }}>
                 Nenhum workspace configurado ainda. Escolha a pasta onde ficam seus projetos para transformar seu fluxo de desenvolvimento.
@@ -3650,7 +3650,7 @@ export default function App() {
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                 <Settings size={20} style={{ color: 'var(--accent)' }} />
-                <h2>Configurações do Project Hub</h2>
+                <h2>Configurações do Solario</h2>
               </div>
               <button className="icon-btn" onClick={() => setShowSettingsModal(false)}>
                 <X size={18} />
@@ -3702,7 +3702,7 @@ export default function App() {
                     <div className="setting-card">
                       <h3>Pasta Raiz de Projetos</h3>
                       <p className="setting-hint">
-                        O Project Hub escaneia automaticamente todas as subpastas dentro deste diretório e monitora alterações em tempo real.
+                        O Solario escaneia automaticamente todas as subpastas dentro deste diretório e monitora alterações em tempo real.
                       </p>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
                         <input
@@ -3823,7 +3823,7 @@ export default function App() {
                     <div className="setting-card">
                       <h3>Widget de Desktop, Bandeja & Atalho Global</h3>
                       <p className="setting-hint">
-                        Controle como o Project Hub funciona em segundo plano no Windows.
+                        Controle como o Solario funciona em segundo plano no Windows.
                       </p>
                       <label className="checkbox-row" style={{ marginTop: 4 }}>
                         <input
@@ -3856,10 +3856,10 @@ export default function App() {
                           onChange={async (e) => {
                             const res = await window.projectHub.setAutoLaunch(e.target.checked);
                             setAppSettings((prev) => ({ ...prev, autoLaunch: res.autoLaunch }));
-                            showToast(res.autoLaunch ? 'Project Hub vai iniciar com o Windows!' : 'Inicialização automática desativada.');
+                            showToast(res.autoLaunch ? 'Solario vai iniciar com o Windows!' : 'Inicialização automática desativada.');
                           }}
                         />
-                        Iniciar Project Hub automaticamente com o Windows
+                        Iniciar Solario automaticamente com o Windows
                       </label>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
                         <button
@@ -4153,7 +4153,7 @@ export default function App() {
                     <div className="setting-card">
                       <h3>Fundo Transparente (Ver Área de Trabalho / Rainmeter atrás)</h3>
                       <p className="setting-hint">
-                        Deixa o fundo do Project Hub transparente (funciona no Windows 10 e 11!), mostrando seu wallpaper animado e Rainmeter atrás dos cards.
+                        Deixa o fundo do Solario transparente (funciona no Windows 10 e 11!), mostrando seu wallpaper animado e Rainmeter atrás dos cards.
                       </p>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                         {[
@@ -4472,7 +4472,7 @@ export default function App() {
                   <div className="setting-card">
                     <h3>Integração com GitHub (Automação em 1 Clique)</h3>
                     <p className="setting-hint">
-                      Conecte um Personal Access Token (escopo <code>repo</code>) para criar repositórios no GitHub direto pelo Project Hub sem precisar abrir o site. O token fica salvo apenas localmente neste PC.
+                      Conecte um Personal Access Token (escopo <code>repo</code>) para criar repositórios no GitHub direto pelo Solario sem precisar abrir o site. O token fica salvo apenas localmente neste PC.
                     </p>
                     {appSettings.githubUser ? (
                       <div
@@ -6591,7 +6591,7 @@ export default function App() {
                   style={{ padding: '4px 10px', fontSize: 12 }}
                   onClick={() => setPortsFilter('hub')}
                 >
-                  Só do Project Hub ({activePorts.filter((p) => p.category === 'hub').length})
+                  Só do Solario ({activePorts.filter((p) => p.category === 'hub').length})
                 </button>
                 <button
                   type="button"
@@ -6708,7 +6708,7 @@ export default function App() {
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--text-dim)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="port-cat-badge port-cat-hub">Project Hub</span>
+                <span className="port-cat-badge port-cat-hub">Solario</span>
                 <span>Iniciado pelo Hub</span>
                 <span className="port-cat-badge port-cat-dev">Dev</span>
                 <span>Node / Python / Docker / DB</span>
@@ -6884,7 +6884,7 @@ export default function App() {
                 </div>
 
                 <div className="setting-card">
-                  <h3>Como funciona a integração com o Project Hub?</h3>
+                  <h3>Como funciona a integração com o Solario?</h3>
                   <ul style={{ paddingLeft: 18, fontSize: 12.5, color: 'var(--text-muted)', lineHeight: 1.7 }}>
                     <li>
                       <strong>Foco em 1 clique:</strong> cada card de projeto ganha um botão <code>Focar</code> que inicia um cronômetro real salvo direto no seu Dayflow.
@@ -7417,7 +7417,7 @@ export default function App() {
                       <h3>Tempo Investido por Projeto</h3>
                       {rows.length === 0 ? (
                         <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-dim)' }}>
-                          Ainda não há sessões registradas nos últimos {timeReportDays} dias. O Project Hub passa a registrar automaticamente sempre que um servidor ficar rodando por 5+ segundos.
+                          Ainda não há sessões registradas nos últimos {timeReportDays} dias. O Solario passa a registrar automaticamente sempre que um servidor ficar rodando por 5+ segundos.
                         </div>
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 6 }}>
@@ -7785,7 +7785,7 @@ export default function App() {
                   { id: 'act-activity', label: 'Atividade Dev & Tempo por Projeto', keys: 'atividade commits heatmap tempo horas', icon: Activity, run: () => openActivityModal(activityOnlyMine) },
                   { id: 'act-snippets', label: 'Comandos Rápidos & Snippets', keys: 'comandos snippets', icon: Bookmark, run: () => setShowSnippetsModal(true) },
                   { id: 'act-dayflow', label: 'Dayflow (Foco, Blocos & Metas)', keys: 'dayflow foco pomodoro', icon: Timer, run: () => setShowDayflowModal(true) },
-                  { id: 'act-settings', label: 'Configurações do Project Hub', keys: 'configuracoes tema github', icon: Settings, run: () => setShowSettingsModal(true) },
+                  { id: 'act-settings', label: 'Configurações do Solario', keys: 'configuracoes tema github solario', icon: Settings, run: () => setShowSettingsModal(true) },
                 ].filter((a) => !q || a.label.toLowerCase().includes(q) || a.keys.includes(q));
 
                 return (

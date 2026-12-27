@@ -129,7 +129,7 @@ export default function DesktopWidget() {
       <header className="widget-header">
         <div className="widget-title">
           <span className="titlebar-dot" />
-          <span>Project Hub</span>
+          <span>Solario</span>
         </div>
         <div className="widget-header-actions">
           <button
@@ -143,7 +143,7 @@ export default function DesktopWidget() {
           <button
             className="icon-btn"
             style={{ width: 24, height: 24 }}
-            title="Abrir Project Hub principal"
+            title="Abrir Solario principal"
             onClick={() => window.projectHub.focusMainWindow()}
           >
             <Maximize2 size={13} />

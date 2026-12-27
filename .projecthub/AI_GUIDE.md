@@ -1,6 +1,6 @@
-# Project Hub — Guia para IAs (.projecthub/project.json)
+# Solario (Project Hub) — Guia para IAs (.projecthub/project.json)
 
-Este projeto usa o **Project Hub** para gerenciar identidade visual, tarefas, links, comandos, anotações e resumo de retomada ("Onde eu parei?") na pasta `.projecthub/`.
+Este projeto usa o **Solario (Project Hub)** para gerenciar identidade visual, tarefas, links, comandos, anotações e resumo de retomada ("Onde eu parei?") na pasta `.projecthub/`.
 
 ## Como ler e atualizar este projeto
 Qualquer agente de IA (Antigravity, Copilot, Cursor, Claude Code, etc.) pode acompanhar e registrar seu progresso de duas formas:

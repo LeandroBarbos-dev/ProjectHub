@@ -14,7 +14,7 @@
   },
   "build": {
     "appId": "com.leandrobarbos.projecthub",
-    "productName": "Project Hub",
+    "productName": "Solario - Project Hub",
     "npmRebuild": false,
     "asarUnpack": [
       "**/node_modules/node-pty/**"
@@ -33,7 +33,7 @@
       {
         "provider": "github",
         "owner": "LeandroBarbos-dev",
-        "repo": "ProjectHub"
+        "repo": "Solario"
       }
     ],
     "win": {
@@ -52,7 +52,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Project Hub",
+      "shortcutName": "Solario - Project Hub",
       "installerLanguages": [
         "pt_BR"
       ],
@@ -61,7 +61,7 @@
       "uninstallerIcon": "build/icon.ico",
       "installerSidebar": "build/installerSidebar.bmp",
       "installerHeader": "build/installerHeader.bmp",
-      "artifactName": "Project Hub Setup ${version}.exe"
+      "artifactName": "Solario Setup ${version}.exe"
     }
   },
   "dependencies": {

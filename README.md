@@ -1,6 +1,6 @@
-# Project Hub
+# Solario — Project Hub
 
-Launcher visual e Dev Hub desktop (Electron + React + Vite) para gerenciar projetos locais sem depender do Explorador de Arquivos.
+Launcher visual e Dev Hub desktop (Electron + React + Vite) para gerenciar e orquestrar projetos locais sem depender do Explorador de Arquivos.
 
 ---
 
@@ -8,13 +8,13 @@ Launcher visual e Dev Hub desktop (Electron + React + Vite) para gerenciar proje
 
 > **Você NÃO precisa baixar o repositório inteiro, nem instalar Node.js ou usar terminal.** Basta baixar apenas o instalador `.exe`:
 
-1. Acesse a página de **[Releases (Última Versão)](https://github.com/LeandroBarbos-dev/ProjectHub/releases/latest)** deste repositório.
-2. Em **Assets**, baixe o arquivo **`Project Hub Setup X.X.X.exe`**.
+1. Acesse a página de **[Releases (Última Versão)](https://github.com/LeandroBarbos-dev/Solario/releases/latest)** deste repositório.
+2. Em **Assets**, baixe o arquivo **`Solario-Setup-X.X.X.exe`** (ou `Solario Setup X.X.X.exe`).
 3. Dê dois cliques no instalador e siga o assistente (ele cria automaticamente o atalho no Menu Iniciar e na Área de Trabalho).
 4. Ao abrir pela primeira vez, clique em **Escolher Pasta de Projetos (Workspace)** e selecione onde ficam seus projetos.
 
 ### Atualizações automáticas
-O próprio **Project Hub** verifica a aba **Releases** do GitHub ao abrir (ou em **Configurações → Geral → Verificar Atualizações**). Commits de teste no código não disparam alertas — você só é avisado quando uma nova versão oficial é publicada!
+O próprio **Solario** verifica a aba **Releases** do GitHub ao abrir (ou em **Configurações → Geral → Verificar Atualizações**). Commits de teste no código não disparam alertas — você só é avisado quando uma nova versão oficial é publicada!
 
 ---
 
@@ -32,13 +32,13 @@ O próprio **Project Hub** verifica a aba **Releases** do GitHub ao abrir (ou em
 Requisitos: **Node.js 18+** e **Git**.
 
 ```bash
-git clone https://github.com/LeandroBarbos-dev/ProjectHub.git
-cd ProjectHub
+git clone https://github.com/LeandroBarbos-dev/Solario.git
+cd Solario
 npm install
 npm start
 ```
 
-Para gerar o instalador `.exe` (`release/Project Hub Setup X.X.X.exe`):
+Para gerar o instalador `.exe` (`release/Solario Setup X.X.X.exe`):
 ```bash
 npm run dist
 ```

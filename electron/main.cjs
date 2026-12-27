@@ -30,7 +30,7 @@ protocol.registerSchemesAsPrivileged([
 
 const execFileAsync = promisify(execFile);
 
-const GITHUB_REPO = 'LeandroBarbos-dev/ProjectHub';
+const GITHUB_REPO = 'LeandroBarbos-dev/Solario';
 
 function compareSemver(a, b) {
   const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -54,7 +54,11 @@ let pendingDeepLink = null;
 const githubHealthCache = new Map(); // repoKey -> { ts, data }
 
 function parseDeepLinkUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.toLowerCase().startsWith('projecthub://')) {
+  if (
+    !rawUrl ||
+    typeof rawUrl !== 'string' ||
+    (!rawUrl.toLowerCase().startsWith('projecthub://') && !rawUrl.toLowerCase().startsWith('solario://'))
+  ) {
     return null;
   }
   try {
@@ -89,7 +93,9 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    const deepArg = (argv || []).find((a) => typeof a === 'string' && a.toLowerCase().startsWith('projecthub://'));
+    const deepArg = (argv || []).find(
+      (a) => typeof a === 'string' && (a.toLowerCase().startsWith('projecthub://') || a.toLowerCase().startsWith('solario://'))
+    );
     if (deepArg) {
       dispatchDeepLink(deepArg);
     } else if (mainWindow && !mainWindow.isDestroyed()) {
@@ -248,9 +254,9 @@ const DEFAULT_AI_HANDOFF_INSTRUCTIONS =
 
 function buildAiGuideContent(customInstructions = '') {
   const instructions = (customInstructions || DEFAULT_AI_HANDOFF_INSTRUCTIONS).trim();
-  return `# Project Hub — Guia para IAs (.projecthub/project.json)
+  return `# Solario (Project Hub) — Guia para IAs (.projecthub/project.json)
 
-Este projeto usa o **Project Hub** para gerenciar identidade visual, tarefas, links, comandos, anotações e resumo de retomada ("Onde eu parei?") na pasta \`.projecthub/\`.
+Este projeto usa o **Solario (Project Hub)** para gerenciar identidade visual, tarefas, links, comandos, anotações e resumo de retomada ("Onde eu parei?") na pasta \`.projecthub/\`.
 
 ## Como ler e atualizar este projeto
 Qualquer agente de IA (Antigravity, Copilot, Cursor, Claude Code, etc.) pode acompanhar e registrar seu progresso de duas formas:
@@ -687,7 +693,7 @@ function refreshTrayMenu(projects = []) {
 
   const menu = Menu.buildFromTemplate([
     {
-      label: 'Abrir Project Hub',
+      label: 'Abrir Solario',
       click: () => {
         if (!mainWindow || mainWindow.isDestroyed()) createWindow();
         mainWindow.show();
@@ -716,7 +722,7 @@ function refreshTrayMenu(projects = []) {
     ...favItems,
     { type: 'separator' },
     {
-      label: 'Sair do Project Hub',
+      label: 'Sair do Solario',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -731,7 +737,7 @@ function setupTray() {
   if (appTray) return;
   try {
     appTray = new Tray(createTrayIcon());
-    appTray.setToolTip('Project Hub');
+    appTray.setToolTip('Solario - Project Hub');
     refreshTrayMenu([]);
     appTray.on('click', () => {
       if (!mainWindow || mainWindow.isDestroyed()) createWindow();
@@ -792,10 +798,14 @@ function registerGlobalShortcuts() {
 app.whenReady().then(() => {
   if (process.defaultApp && process.argv.length >= 2) {
     app.setAsDefaultProtocolClient('projecthub', process.execPath, [path.resolve(process.argv[1])]);
+    app.setAsDefaultProtocolClient('solario', process.execPath, [path.resolve(process.argv[1])]);
   } else {
     app.setAsDefaultProtocolClient('projecthub');
+    app.setAsDefaultProtocolClient('solario');
   }
-  const initialDeepArg = (process.argv || []).find((a) => typeof a === 'string' && a.toLowerCase().startsWith('projecthub://'));
+  const initialDeepArg = (process.argv || []).find(
+    (a) => typeof a === 'string' && (a.toLowerCase().startsWith('projecthub://') || a.toLowerCase().startsWith('solario://'))
+  );
   if (initialDeepArg) {
     pendingDeepLink = parseDeepLinkUrl(initialDeepArg);
   }
