@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('projectHub', {
   openFileExternal: (filePath) => ipcRenderer.invoke('actions:openExplorer', filePath),
   createProject: (payload) => ipcRenderer.invoke('projects:create', payload),
   cloneProject: (payload) => ipcRenderer.invoke('projects:clone', payload),
+  moveProjectToGroup: (payload) => ipcRenderer.invoke('projects:moveToGroup', payload),
   publishToGitHub: (payload) => ipcRenderer.invoke('github:publish', payload),
   listGitHubRepos: () => ipcRenderer.invoke('github:listRepos'),
   verifyGitHubToken: (token) => ipcRenderer.invoke('github:verifyToken', token),

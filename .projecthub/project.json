@@ -26,17 +26,16 @@
   ],
   "notes": "Versão 1.2.0 publicada com Blocos 1 a 4 completos, kit de handoff IA e 10 temas + tema personalizado.",
   "aiHandoff": {
-    "summary": "Projeto renomeado para Solario - Project Hub (app, docs, instalador, repo local e GitHub LeandroBarbos-dev/Solario) na v1.2.0 com todos os Blocos 1-4, kit IA e temas personalizados.",
+    "summary": "Implementado suporte completo a grupos de projetos em pastas aninhadas, bloco de grupo personalizavel (banner, icone, cor, descricao, pin), 4 modos de layout + filtro por grupo, mover projeto entre pastas pela UI, sync de groupMeta na nuvem, correcao do cd /d no terminal externo com /D e liberacao do npm start em paralelo ao app instalado (v1.3.0).",
     "nextSteps": [
-      "Testar todos os novos recursos no app instalado (v1.2.0) e validar auto-updater",
-      "Testar Terminal Interativo (PowerShell/CMD) e Docker Compose em um projeto real",
-      "Verificar Deep Links projecthub:// via Win+R ou Notion/Obsidian"
+      "Testar instalacao/auto-update da v1.3.0 e sincronizacao de grupos entre PCs.",
+      "Validar movimentacao de projetos e fluxos de Rotinas com projetos em pastas aninhadas."
     ],
     "blockers": "",
     "updatedBy": "Antigravity",
-    "updatedAt": "2026-12-27T01:56:34.217Z",
+    "updatedAt": "2026-12-29T21:50:33.417Z",
     "gitBranch": "main",
     "gitLastCommit": "",
-    "dirtyFilesCount": 8
+    "dirtyFilesCount": 6
   }
 }

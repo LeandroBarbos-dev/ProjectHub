@@ -422,6 +422,9 @@ export default function App() {
     fontPreset: 'system',
     viewMode: 'grid',
     gridSize: 'medium',
+    groupByFolder: true,
+    groupLayout: 'block', // block | sections-bottom | sections-top | flat
+    groupMeta: {},
     fullWidth: false,
     sortBy: 'recent',
     customOrder: [],
@@ -454,9 +457,11 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all'); // all | pinned | git | archived
+  const [groupFilter, setGroupFilter] = useState('all'); // all | <groupName>
 
   // Modals
   const [editingProject, setEditingProject] = useState(null);
+  const [movingProject, setMovingProject] = useState(null);
   const [detailsProject, setDetailsProject] = useState(null);
   const [detailsTab, setDetailsTab] = useState('overview'); // overview | readme | files | console | git
   const [detailsFullscreen, setDetailsFullscreen] = useState(false);
@@ -581,11 +586,13 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreview, setFilePreview] = useState('');
   const [expandedRows, setExpandedRows] = useState({});
+  const [collapsedGroups, setCollapsedGroups] = useState({});
 
   // New Project Modal state
   const [newModalMode, setNewModalMode] = useState('create'); // create | clone
   const [newProj, setNewProj] = useState({
     name: '',
+    groupName: '',
     template: 'web',
     initGit: true,
     createReadme: true,
@@ -596,6 +603,7 @@ export default function App() {
   const [cloneProj, setCloneProj] = useState({
     repoUrl: '',
     folderName: '',
+    groupName: '',
     openWith: 'antigravity',
   });
   const [creatingProj, setCreatingProj] = useState(false);
@@ -751,6 +759,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         setEditingProject(null);
+        setMovingProject(null);
         setDetailsProject(null);
         setShowNewModal(false);
         setShowSettingsModal(false);
@@ -826,10 +835,12 @@ export default function App() {
         if (filter === 'pinned' && !p.pinned) return false;
         if (filter === 'git' && !p.git?.isGit) return false;
       }
+      if (groupFilter !== 'all' && p.groupName !== groupFilter) return false;
       if (!q) return true;
       return (
         p.displayName.toLowerCase().includes(q) ||
         p.folderName.toLowerCase().includes(q) ||
+        (p.groupName || '').toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
         p.tags.some((t) => t.toLowerCase().includes(q))
       );
@@ -854,7 +865,203 @@ export default function App() {
       }
       return b.mtimeMs - a.mtimeMs;
     });
-  }, [projects, search, filter, appSettings.sortBy, appSettings.customOrder]);
+  }, [projects, search, filter, groupFilter, appSettings.sortBy, appSettings.customOrder]);
+
+  const existingGroups = useMemo(
+    () => [...new Set(projects.map((p) => p.groupName).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [projects]
+  );
+
+  const multiProjectGroups = useMemo(() => {
+    const counts = new Map();
+    for (const p of projects) {
+      if (p.archived || !p.groupName) continue;
+      counts.set(p.groupName, (counts.get(p.groupName) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .filter(([, count]) => count >= 2)
+      .map(([name]) => name)
+      .sort((a, b) => a.localeCompare(b));
+  }, [projects]);
+
+  const effectiveGroupLayout = appSettings.groupLayout || (appSettings.groupByFolder === false ? 'flat' : 'block');
+
+  const displaySections = useMemo(() => {
+    const isSearching = Boolean(search.trim());
+    if (groupFilter !== 'all' || isSearching || effectiveGroupLayout === 'flat') {
+      return [{ key: '__all__', label: '', groupPath: '', isGroup: false, showHeader: false, items: filteredProjects }];
+    }
+
+    const bucketMap = new Map();
+    for (const p of filteredProjects) {
+      if (!p.groupName) continue;
+      if (!bucketMap.has(p.groupName)) bucketMap.set(p.groupName, []);
+      bucketMap.get(p.groupName).push(p);
+    }
+
+    const realGroups = new Set([...bucketMap.entries()].filter(([, items]) => items.length >= 2).map(([name]) => name));
+    if (realGroups.size === 0) {
+      return [{ key: '__all__', label: '', groupPath: '', isGroup: false, showHeader: false, items: filteredProjects }];
+    }
+
+    if (effectiveGroupLayout === 'block') {
+      const sortBy = appSettings.sortBy || 'recent';
+      const orderMap = new Map((appSettings.customOrder || []).map((id, idx) => [id, idx]));
+      const feed = [];
+
+      for (const p of filteredProjects) {
+        if (!p.groupName || !realGroups.has(p.groupName)) {
+          feed.push(p);
+        }
+      }
+
+      for (const [groupName, items] of bucketMap.entries()) {
+        if (!realGroups.has(groupName)) continue;
+        const gm = (appSettings.groupMeta || {})[groupName] || {};
+        feed.push({
+          __isGroupBlock: true,
+          id: `group-block:${groupName}`,
+          groupName,
+          groupPath: items[0]?.groupPath || '',
+          displayName: gm.displayName || groupName,
+          description: gm.description || '',
+          color: gm.color || items[0]?.color || '#6366f1',
+          icon: gm.icon || '📁',
+          banner: gm.banner || '',
+          pinned: gm.pinned !== undefined ? Boolean(gm.pinned) : items.some((it) => it.pinned),
+          mtimeMs: Math.max(...items.map((it) => it.mtimeMs || 0)),
+          openCount: items.reduce((sum, it) => sum + (it.openCount || 0), 0),
+          items,
+        });
+      }
+
+      feed.sort((a, b) => {
+        if (sortBy === 'manual') {
+          const ia = orderMap.has(a.id) ? orderMap.get(a.id) : 9999;
+          const ib = orderMap.has(b.id) ? orderMap.get(b.id) : 9999;
+          if (ia !== ib) return ia - ib;
+        }
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        if (sortBy === 'alpha') return (a.displayName || '').localeCompare(b.displayName || '');
+        if (sortBy === 'mostUsed') return (b.openCount || 0) - (a.openCount || 0);
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+
+      return [{ key: '__blocks__', label: '', groupPath: '', isGroup: false, showHeader: false, items: feed }];
+    }
+
+    const groupSections = [];
+    for (const [groupName, items] of bucketMap.entries()) {
+      if (!realGroups.has(groupName)) continue;
+      const gm = (appSettings.groupMeta || {})[groupName] || {};
+      groupSections.push({
+        key: `group:${groupName}`,
+        groupName,
+        label: gm.displayName || groupName,
+        icon: gm.icon || '📁',
+        color: gm.color || items[0]?.color || '#6366f1',
+        groupPath: items[0]?.groupPath || '',
+        isGroup: true,
+        showHeader: true,
+        items,
+      });
+    }
+
+    const ungrouped = filteredProjects.filter((p) => !p.groupName || !realGroups.has(p.groupName));
+    if (effectiveGroupLayout === 'sections-bottom') {
+      const result = [];
+      if (ungrouped.length > 0) {
+        result.push({
+          key: '__ungrouped__',
+          label: '',
+          groupPath: '',
+          isGroup: false,
+          showHeader: false,
+          items: ungrouped,
+        });
+      }
+      return [...result, ...groupSections];
+    }
+
+    if (ungrouped.length > 0) {
+      groupSections.push({
+        key: '__ungrouped__',
+        label: 'Outros projetos',
+        groupPath: '',
+        isGroup: false,
+        showHeader: true,
+        items: ungrouped,
+      });
+    }
+    return groupSections;
+  }, [filteredProjects, effectiveGroupLayout, groupFilter, search, appSettings.sortBy, appSettings.customOrder, appSettings.groupMeta]);
+
+  const getGroupMeta = (groupName, items = []) => {
+    const saved = (appSettings.groupMeta || {})[groupName] || {};
+    return {
+      displayName: saved.displayName || groupName,
+      description: saved.description || '',
+      color: saved.color || items[0]?.color || '#6366f1',
+      icon: saved.icon || '📁',
+      banner: saved.banner || '',
+      pinned: Boolean(saved.pinned),
+    };
+  };
+
+  const openGroupCustomizer = (groupName, items = []) => {
+    const meta = getGroupMeta(groupName, items);
+    setEditModalTab('visual');
+    setEditingProject({
+      __isGroup: true,
+      id: `__group__${groupName}`,
+      groupName,
+      folderName: groupName,
+      displayName: meta.displayName,
+      description: meta.description,
+      color: meta.color,
+      icon: meta.icon,
+      banner: meta.banner,
+      pinned: meta.pinned,
+      tagsText: '',
+      storageMode: 'central',
+    });
+  };
+
+  const togglePinGroup = async (groupName, items = []) => {
+    const cur = getGroupMeta(groupName, items);
+    const prevAll = appSettings.groupMeta || {};
+    await updateSettings({
+      groupMeta: {
+        ...prevAll,
+        [groupName]: { ...prevAll[groupName], pinned: !cur.pinned },
+      },
+    });
+  };
+
+  const handleRunGroupProjects = async (groupLabel, groupItems) => {
+    const targets = groupItems.filter((p) => !runningMap[p.id]?.running && getDefaultStartCommand(p));
+    if (targets.length === 0) {
+      showToast(`Nenhum projeto parado com comando de execução em "${groupLabel}".`);
+      return;
+    }
+    showToast(`Subindo ${targets.length} projeto(s) de "${groupLabel}"...`);
+    for (const proj of targets) {
+      await executeStartServer(proj, getDefaultStartCommand(proj));
+    }
+  };
+
+  const handleStopGroupProjects = async (groupLabel, groupItems) => {
+    const targets = groupItems.filter((p) => runningMap[p.id]?.running);
+    if (targets.length === 0) return;
+    await Promise.all(targets.map((p) => window.projectHub.stopProcess(p.id)));
+    showToast(`Parando ${targets.length} processo(s) de "${groupLabel}"...`);
+  };
+
+  const openNewModalForGroup = (groupName = '') => {
+    setNewProj((prev) => ({ ...prev, groupName }));
+    setCloneProj((prev) => ({ ...prev, groupName }));
+    setShowNewModal(true);
+  };
 
   const trackProjectOpen = async (project) => {
     await window.projectHub.saveProjectMeta(project.id, {
@@ -1498,6 +1705,29 @@ export default function App() {
   const handleSaveIdentity = async (e) => {
     e.preventDefault();
     if (!editingProject) return;
+
+    if (editingProject.__isGroup) {
+      const prevAll = appSettings.groupMeta || {};
+      const prevGroup = prevAll[editingProject.groupName] || {};
+      await updateSettings({
+        groupMeta: {
+          ...prevAll,
+          [editingProject.groupName]: {
+            ...prevGroup,
+            displayName: editingProject.displayName.trim() || editingProject.groupName,
+            description: editingProject.description.trim(),
+            color: editingProject.color,
+            icon: editingProject.icon.trim() || '📁',
+            banner: editingProject.banner.trim(),
+            pinned: Boolean(editingProject.pinned),
+          },
+        },
+      });
+      setEditingProject(null);
+      showToast('Visual do bloco de pasta atualizado!');
+      return;
+    }
+
     const tagsArray = editingProject.tagsText
       .split(',')
       .map((t) => t.trim())
@@ -1655,10 +1885,13 @@ export default function App() {
     const res = await window.projectHub.syncWorkspaceRestore({
       missing: syncPreview.missing,
       existing: syncPreview.existing,
+      groupMeta: syncPreview.groupMeta,
       pullExisting: true,
     });
     setSyncBusy(false);
     if (res.ok) {
+      const freshSettings = await window.projectHub.getSettings().catch(() => null);
+      if (freshSettings) setAppSettings((prev) => ({ ...prev, ...freshSettings }));
       await loadAll();
       setSyncPreview(null);
       setShowSyncModal(false);
@@ -1729,7 +1962,7 @@ export default function App() {
       ? 'node .projecthub/handoff.cjs --summary "RESUMO" --next "PASSO 1" --next "PASSO 2" --agent "Antigravity"'
       : 'atualize o campo "aiHandoff" em .projecthub/project.json (veja .projecthub/AI_GUIDE.md)';
     const prompt = [
-      `Antes de encerrar esta sessão no projeto "${project.displayName}", registre onde paramos para o Project Hub:`,
+      `Antes de encerrar esta sessão no projeto "${project.displayName}", registre onde paramos para o Solario:`,
       project.hasAiHandoffScript ? `- Rode no terminal: \`${cmdHint}\`` : `- ${cmdHint}`,
       `- Se você concluiu alguma tarefa de \`.projecthub/project.json\`, marque \`done: true\` (ou use \`--done-task "trecho"\`).`,
       `- Instruções personalizadas: ${customRules}`,
@@ -1766,7 +1999,7 @@ export default function App() {
           return;
         }
         setShowNewModal(false);
-        setCloneProj({ repoUrl: '', folderName: '', openWith: 'antigravity' });
+        setCloneProj({ repoUrl: '', folderName: '', groupName: '', openWith: 'antigravity' });
         await loadAll();
         showToast(`Repositório "${res.name}" clonado com sucesso!`);
         return;
@@ -1798,6 +2031,7 @@ export default function App() {
       setShowNewModal(false);
       setNewProj({
         name: '',
+        groupName: '',
         template: 'web',
         initGit: true,
         createReadme: true,
@@ -1857,10 +2091,30 @@ export default function App() {
         (p) =>
           p.displayName.toLowerCase().includes(q) ||
           p.folderName.toLowerCase().includes(q) ||
+          (p.groupName || '').toLowerCase().includes(q) ||
           p.tags.some((t) => t.toLowerCase().includes(q))
       )
       .slice(0, 8);
   }, [projects, paletteQuery]);
+
+  const handleMoveProjectToGroup = async (e) => {
+    e.preventDefault();
+    if (!movingProject) return;
+    const res = await window.projectHub.moveProjectToGroup({
+      projectId: movingProject.project.id,
+      targetGroup: movingProject.targetGroup,
+    });
+    if (!res.ok) {
+      showToast(res.error || 'Erro ao mover pasta.');
+      return;
+    }
+    const movedLabel = res.groupName ? `grupo "${res.groupName}"` : 'raiz do workspace';
+    setMovingProject(null);
+    await loadAll();
+    const freshSettings = await window.projectHub.getSettings().catch(() => null);
+    if (freshSettings) setAppSettings((prev) => ({ ...prev, ...freshSettings }));
+    showToast(res.unchanged ? 'Projeto já está nessa pasta.' : `Movido para ${movedLabel}!`);
+  };
 
   const isVideoWall = isVideoUrl(appSettings.wallpaper);
   const isGlass = appSettings.bgMaterial && appSettings.bgMaterial !== 'none' && !appSettings.wallpaper;
@@ -2215,7 +2469,7 @@ export default function App() {
                 <ArrowDownToLine size={15} /> Pull Todos
               </button>
             )}
-            <button className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => setShowNewModal(true)}>
+            <button className="btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={() => openNewModalForGroup('')}>
               <FolderPlus size={15} /> Novo Projeto
             </button>
           </div>
@@ -2544,6 +2798,41 @@ export default function App() {
               <List size={14} />
             </button>
 
+            {multiProjectGroups.length > 0 && (
+              <>
+                <select
+                  value={effectiveGroupLayout}
+                  title="Como exibir pastas com múltiplos projetos"
+                  onChange={(e) =>
+                    updateSettings({
+                      groupLayout: e.target.value,
+                      groupByFolder: e.target.value !== 'flat',
+                    })
+                  }
+                  className="toolbar-select"
+                >
+                  <option value="block">Grupos: Blocos</option>
+                  <option value="sections-bottom">Grupos: Embaixo</option>
+                  <option value="sections-top">Grupos: Em cima</option>
+                  <option value="flat">Grupos: Tudo junto</option>
+                </select>
+
+                <select
+                  value={groupFilter}
+                  title="Filtrar por pasta / grupo"
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  className={`toolbar-select ${groupFilter !== 'all' ? 'active' : ''}`}
+                >
+                  <option value="all">Todas as pastas</option>
+                  {multiProjectGroups.map((g) => (
+                    <option key={g} value={g}>
+                      {((appSettings.groupMeta || {})[g]?.displayName) || g}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
             {appSettings.viewMode === 'grid' && (
               <div className="size-switcher" title="Tamanho dos cards do grid">
                 {[
@@ -2585,13 +2874,272 @@ export default function App() {
           </div>
         </div>
 
+        {groupFilter !== 'all' && (() => {
+          const activeGroupItems = projects.filter((p) => !p.archived && p.groupName === groupFilter);
+          const groupMeta = getGroupMeta(groupFilter, activeGroupItems);
+          const groupPath = activeGroupItems[0]?.groupPath || '';
+          const runningCount = activeGroupItems.filter((p) => runningMap[p.id]?.running).length;
+          const hasIdleRunnable = activeGroupItems.some((p) => !runningMap[p.id]?.running && getDefaultStartCommand(p));
+
+          return (
+            <div className="group-breadcrumb-bar" style={{ '--card-color': groupMeta.color }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                  onClick={() => setGroupFilter('all')}
+                >
+                  ← Todos
+                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13.5, fontWeight: 700 }}>
+                  {groupMeta.icon && groupMeta.icon !== '📁' ? (
+                    <span className="group-breadcrumb-icon"><ProjectIcon icon={groupMeta.icon} alt={groupMeta.displayName} /></span>
+                  ) : (
+                    <Folder size={15} style={{ color: groupMeta.color }} />
+                  )}
+                  <span>{groupMeta.displayName}</span>
+                  <span className="group-count-pill">{activeGroupItems.length}</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                  title="Personalizar bloco deste grupo"
+                  onClick={() => openGroupCustomizer(groupFilter, activeGroupItems)}
+                >
+                  <Pencil size={12} /> Personalizar
+                </button>
+                {hasIdleRunnable && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: '5px 10px', fontSize: 12, color: '#34d399' }}
+                    onClick={() => handleRunGroupProjects(groupFilter, activeGroupItems)}
+                  >
+                    <Play size={12} /> Subir grupo
+                  </button>
+                )}
+                {runningCount > 0 && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: '5px 10px', fontSize: 12, color: '#fda4af' }}
+                    onClick={() => handleStopGroupProjects(groupFilter, activeGroupItems)}
+                  >
+                    <Square size={11} /> Parar ({runningCount})
+                  </button>
+                )}
+                {activeGroupItems.length > 1 && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: '5px 10px', fontSize: 12 }}
+                    onClick={() => openRoutineDraftForProjects(activeGroupItems)}
+                  >
+                    <Workflow size={12} /> Criar Rotina
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                  onClick={() => openNewModalForGroup(groupFilter)}
+                >
+                  <FolderPlus size={12} /> + Projeto
+                </button>
+                {groupPath && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Abrir pasta no Explorador"
+                    onClick={() => window.projectHub.openFolder(groupPath)}
+                  >
+                    <FolderOpen size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {filteredProjects.length === 0 ? (
           <div className="empty-state">
             <p>Nenhum projeto encontrado com os filtros atuais.</p>
           </div>
-        ) : appSettings.viewMode === 'list' ? (
-          <section className="projects-list">
-            {filteredProjects.map((project) => {
+        ) : (
+          <div className="groups-stack">
+            {displaySections.map((section) => {
+              const isCollapsed = Boolean(collapsedGroups[section.key]);
+              const groupRunningCount = section.items.filter((p) => runningMap[p.id]?.running).length;
+              const hasRunnableIdle = section.items.some((p) => !runningMap[p.id]?.running && getDefaultStartCommand(p));
+
+              return (
+                <div key={section.key} className={section.showHeader ? 'group-section' : ''}>
+                  {section.showHeader && (
+                    <div className="group-section-header">
+                      <button
+                        type="button"
+                        className="group-section-title-btn"
+                        title={isCollapsed ? 'Expandir seção' : 'Recolher seção'}
+                        onClick={() => setCollapsedGroups((prev) => ({ ...prev, [section.key]: !prev[section.key] }))}
+                      >
+                        {isCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                        {section.isGroup ? <Folder size={13} /> : <Layers size={13} />}
+                        <span>{section.label}</span>
+                        <span className="group-count-pill">{section.items.length}</span>
+                        {groupRunningCount > 0 && (
+                          <span className="group-running-pill">
+                            <span className="running-dot" /> {groupRunningCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {section.isGroup && (
+                        <div className="group-section-actions">
+                          {hasRunnableIdle && (
+                            <button
+                              type="button"
+                              className="group-icon-btn run"
+                              title={`Subir todos de "${section.label}"`}
+                              onClick={() => handleRunGroupProjects(section.label, section.items)}
+                            >
+                              <Play size={12} />
+                            </button>
+                          )}
+                          {groupRunningCount > 0 && (
+                            <button
+                              type="button"
+                              className="group-icon-btn stop"
+                              title={`Parar ${groupRunningCount} em execução de "${section.label}"`}
+                              onClick={() => handleStopGroupProjects(section.label, section.items)}
+                            >
+                              <Square size={11} />
+                            </button>
+                          )}
+                          {section.items.length > 1 && (
+                            <button
+                              type="button"
+                              className="group-icon-btn"
+                              title={`Criar Rotina sequencial para "${section.label}"`}
+                              onClick={() => openRoutineDraftForProjects(section.items)}
+                            >
+                              <Workflow size={12} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="group-icon-btn"
+                            title={`Personalizar visual de "${section.label}"`}
+                            onClick={() => openGroupCustomizer(section.groupName || section.label, section.items)}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="group-icon-btn"
+                            title={`Novo projeto ou clonar dentro de "${section.label}"`}
+                            onClick={() => openNewModalForGroup(section.groupName || section.label)}
+                          >
+                            <FolderPlus size={12} />
+                          </button>
+                          {section.groupPath && (
+                            <button
+                              type="button"
+                              className="group-icon-btn"
+                              title={`Abrir pasta "${section.label}" no Explorador`}
+                              onClick={() => window.projectHub.openFolder(section.groupPath)}
+                            >
+                              <FolderOpen size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!isCollapsed &&
+                    (appSettings.viewMode === 'list' ? (
+                      <section className="projects-list">
+                        {section.items.map((entry) => {
+              if (entry.__isGroupBlock) {
+                const runningCount = entry.items.filter((p) => runningMap[p.id]?.running).length;
+                const hasRunnable = entry.items.some((p) => !runningMap[p.id]?.running && getDefaultStartCommand(p));
+                return (
+                  <div key={entry.id} className="project-row-wrapper group-list-row" style={{ '--card-color': entry.color }}>
+                    <div className="project-row">
+                      <div className="project-row-left" onClick={() => setGroupFilter(entry.groupName)}>
+                        <div className="project-row-icon group-block-icon">
+                          {entry.icon && entry.icon !== '📁' ? (
+                            <ProjectIcon icon={entry.icon} alt={entry.displayName} />
+                          ) : (
+                            <Folder size={20} />
+                          )}
+                        </div>
+                        <div className="project-row-info">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <h3>{entry.displayName}</h3>
+                            <span className="group-count-pill">{entry.items.length} projetos</span>
+                            {runningCount > 0 && (
+                              <span className="group-running-pill">
+                                <span className="running-dot" /> {runningCount} rodando
+                              </span>
+                            )}
+                          </div>
+                          <div className="project-row-sub">
+                            <span>{entry.description || entry.items.map((p) => p.displayName).join(' · ')}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="project-row-actions">
+                        <button
+                          className={`icon-btn ${entry.pinned ? 'pinned' : ''}`}
+                          title={entry.pinned ? 'Desafixar grupo' : 'Fixar grupo nos favoritos'}
+                          onClick={() => togglePinGroup(entry.groupName, entry.items)}
+                        >
+                          <Star size={14} fill={entry.pinned ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          className="icon-btn"
+                          title="Personalizar bloco do grupo"
+                          onClick={() => openGroupCustomizer(entry.groupName, entry.items)}
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        {hasRunnable && (
+                          <button
+                            className="icon-btn"
+                            title="Subir todos os projetos do grupo"
+                            onClick={() => handleRunGroupProjects(entry.groupName, entry.items)}
+                          >
+                            <Play size={14} style={{ color: '#34d399' }} />
+                          </button>
+                        )}
+                        {runningCount > 0 && (
+                          <button
+                            className="icon-btn"
+                            title="Parar todos em execução"
+                            onClick={() => handleStopGroupProjects(entry.groupName, entry.items)}
+                          >
+                            <Square size={13} style={{ color: '#fda4af' }} />
+                          </button>
+                        )}
+                        <button
+                          className="pill-btn"
+                          style={{ padding: '4px 10px', fontSize: 12 }}
+                          onClick={() => setGroupFilter(entry.groupName)}
+                        >
+                          Abrir grupo →
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+              const project = entry;
               const isExpanded = Boolean(expandedRows[project.id]);
               const tasks = project.tasks || [];
               const doneCount = tasks.filter((t) => t.done).length;
@@ -2616,7 +3164,7 @@ export default function App() {
                           </span>
                         </div>
                         <div className="project-row-sub">
-                          <span>{project.folderName}</span>
+                          <span>{project.groupName ? `${project.groupName} / ${project.folderName}` : project.folderName}</span>
                           <span>• {formatRelativeDate(project.mtimeMs)}</span>
                           {project.git?.isGit && (
                             <span>
@@ -2744,7 +3292,186 @@ export default function App() {
           </section>
         ) : (
           <section className={`projects-grid grid-${appSettings.gridSize || 'medium'}`}>
-            {filteredProjects.map((project) => {
+            {section.items.map((entry) => {
+              if (entry.__isGroupBlock) {
+                const runningCount = entry.items.filter((p) => runningMap[p.id]?.running).length;
+                const hasRunnable = entry.items.some((p) => !runningMap[p.id]?.running && getDefaultStartCommand(p));
+                const visibleChildren = entry.items.slice(0, 4);
+                const hiddenCount = entry.items.length - visibleChildren.length;
+
+                return (
+                  <article
+                    key={entry.id}
+                    className={`project-card group-block-card ${entry.banner ? 'has-banner' : ''}`}
+                    style={{ '--card-color': entry.color || 'var(--accent)' }}
+                  >
+                    {entry.banner ? (
+                      <div className="card-banner" style={getBannerStyle(entry.banner)} />
+                    ) : (
+                      <>
+                        <div className="card-accent-bar" />
+                        <div className="card-glow" />
+                      </>
+                    )}
+                    <div className="card-top">
+                      <div
+                        className="card-identity"
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => setGroupFilter(entry.groupName)}
+                        title={`Abrir grupo "${entry.displayName}"`}
+                      >
+                        <div className="card-icon group-block-icon">
+                          {entry.icon && entry.icon !== '📁' ? (
+                            <ProjectIcon icon={entry.icon} alt={entry.displayName} />
+                          ) : (
+                            <Folder size={20} />
+                          )}
+                        </div>
+                        <div className="card-titles">
+                          <h3 title={entry.displayName}>{entry.displayName}</h3>
+                          <div className="card-folder-sub">
+                            📁 {entry.groupName} • {entry.items.length} projetos {runningCount > 0 ? `• ${runningCount} rodando` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="group-card-top-actions">
+                        <button
+                          type="button"
+                          className={`group-icon-btn ${entry.pinned ? 'pinned' : ''}`}
+                          title={entry.pinned ? 'Desafixar grupo' : 'Fixar grupo nos favoritos'}
+                          onClick={() => togglePinGroup(entry.groupName, entry.items)}
+                        >
+                          <Star size={12} fill={entry.pinned ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          type="button"
+                          className="group-icon-btn"
+                          title="Personalizar bloco (banner, ícone, cor, nome)"
+                          onClick={() => openGroupCustomizer(entry.groupName, entry.items)}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        {hasRunnable && (
+                          <button
+                            type="button"
+                            className="group-icon-btn run"
+                            title="Subir todos os projetos do grupo"
+                            onClick={() => handleRunGroupProjects(entry.groupName, entry.items)}
+                          >
+                            <Play size={13} />
+                          </button>
+                        )}
+                        {runningCount > 0 && (
+                          <button
+                            type="button"
+                            className="group-icon-btn stop"
+                            title="Parar todos em execução"
+                            onClick={() => handleStopGroupProjects(entry.groupName, entry.items)}
+                          >
+                            <Square size={12} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="group-icon-btn"
+                          title="Criar Rotina sequencial para este grupo"
+                          onClick={() => openRoutineDraftForProjects(entry.items)}
+                        >
+                          <Workflow size={13} />
+                        </button>
+                        {entry.groupPath && (
+                          <button
+                            type="button"
+                            className="group-icon-btn"
+                            title="Abrir pasta no Explorador"
+                            onClick={() => window.projectHub.openFolder(entry.groupPath)}
+                          >
+                            <FolderOpen size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {entry.description && (
+                      <p className="card-desc" style={{ marginBottom: 4 }}>
+                        {entry.description}
+                      </p>
+                    )}
+
+                    <div className="group-card-members">
+                      {visibleChildren.map((child) => {
+                        const isChildRunning = Boolean(runningMap[child.id]?.running);
+                        const childCmd = getDefaultStartCommand(child);
+                        return (
+                          <div key={child.id} className="group-member-row">
+                            <button
+                              type="button"
+                              className="group-member-main"
+                              onClick={() => openDetails(child, 'overview')}
+                              title={`Abrir detalhes de ${child.displayName}`}
+                            >
+                              <span className="group-member-dot" style={{ background: child.color || 'var(--accent)' }} />
+                              <span className="group-member-name">{child.displayName}</span>
+                              {child.git?.isGit && (
+                                <span className="group-member-branch">
+                                  <GitBranch size={10} /> {child.git.branch}
+                                </span>
+                              )}
+                            </button>
+
+                            <div className="group-member-actions">
+                              {isChildRunning ? (
+                                <button
+                                  type="button"
+                                  className="group-icon-btn stop"
+                                  title={`Parar ${child.displayName}`}
+                                  onClick={() => handleToggleServer(child)}
+                                >
+                                  <Square size={10} />
+                                </button>
+                              ) : childCmd ? (
+                                <button
+                                  type="button"
+                                  className="group-icon-btn run"
+                                  title={`Rodar ${childCmd}`}
+                                  onClick={() => handleToggleServer(child)}
+                                >
+                                  <Play size={10} />
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {hiddenCount > 0 && (
+                        <div className="group-member-more">+ {hiddenCount} projeto(s) na pasta</div>
+                      )}
+                    </div>
+
+                    <div className="card-footer" style={{ marginTop: 'auto', paddingTop: 10 }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ flex: 1, justifyContent: 'center', fontSize: 12 }}
+                        onClick={() => setGroupFilter(entry.groupName)}
+                      >
+                        Ver {entry.items.length} projetos →
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ fontSize: 12 }}
+                        title={`Novo projeto ou clonar dentro de "${entry.groupName}"`}
+                        onClick={() => openNewModalForGroup(entry.groupName)}
+                      >
+                        <FolderPlus size={13} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              }
+              const project = entry;
               const tasks = project.tasks || [];
               const doneCount = tasks.filter((t) => t.done).length;
               const progressPct = tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
@@ -2793,7 +3520,7 @@ export default function App() {
                       <div className="card-titles">
                         <h3 title={project.displayName}>{project.displayName}</h3>
                         <div className="card-folder-sub">
-                          {project.folderName} • {formatRelativeDate(project.mtimeMs)}
+                          {project.groupName ? `📁 ${project.groupName} / ${project.folderName}` : project.folderName} • {formatRelativeDate(project.mtimeMs)}
                         </div>
                       </div>
                     </div>
@@ -2911,6 +3638,16 @@ export default function App() {
                               }}
                             >
                               <FolderOpen size={13} /> Abrir pasta no Explorer
+                            </button>
+                            <button
+                              type="button"
+                              className="card-menu-item"
+                              onClick={() => {
+                                setOpenCardMenuId(null);
+                                setMovingProject({ project, targetGroup: project.groupName || '' });
+                              }}
+                            >
+                              <FolderTree size={13} /> Mover para grupo...
                             </button>
                             <button
                               type="button"
@@ -3353,6 +4090,11 @@ export default function App() {
               );
             })}
           </section>
+        ))}
+                </div>
+              );
+            })}
+          </div>
         )}
         </>
         )}
@@ -3517,6 +4259,17 @@ export default function App() {
                   </div>
 
                   <div className="form-group">
+                    <label>Pasta / Grupo (opcional)</label>
+                    <input
+                      type="text"
+                      list="existing-groups-datalist"
+                      placeholder="Ex: meu-sistema (deixe vazio para colocar na raiz)"
+                      value={cloneProj.groupName || ''}
+                      onChange={(e) => setCloneProj({ ...cloneProj, groupName: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group">
                     <label>Abrir após clonar</label>
                     <select
                       value={cloneProj.openWith}
@@ -3542,6 +4295,17 @@ export default function App() {
                       placeholder="Ex: meu-app-incrivel"
                       value={newProj.name}
                       onChange={(e) => setNewProj({ ...newProj, name: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label>Pasta / Grupo (opcional)</label>
+                    <input
+                      type="text"
+                      list="existing-groups-datalist"
+                      placeholder="Ex: meu-sistema (para agrupar front + back juntos)"
+                      value={newProj.groupName || ''}
+                      onChange={(e) => setNewProj({ ...newProj, groupName: e.target.value })}
                     />
                   </div>
 
@@ -3627,6 +4391,11 @@ export default function App() {
               )}
 
               <div className="modal-footer">
+                <datalist id="existing-groups-datalist">
+                  {existingGroups.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
                 <button type="button" className="btn-secondary" onClick={() => setShowNewModal(false)}>
                   Cancelar
                 </button>
@@ -6254,28 +7023,34 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setEditingProject(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Configurar {editingProject.folderName}</h2>
+              <h2>
+                {editingProject.__isGroup
+                  ? `Personalizar Bloco "${editingProject.groupName}"`
+                  : `Configurar ${editingProject.folderName}`}
+              </h2>
               <button className="icon-btn" onClick={() => setEditingProject(null)}>
                 <X size={18} />
               </button>
             </div>
 
-            <div className="tabs-bar">
-              <button
-                type="button"
-                className={`tab-btn ${editModalTab === 'visual' ? 'active' : ''}`}
-                onClick={() => setEditModalTab('visual')}
-              >
-                <Palette size={14} /> Visual &amp; Card
-              </button>
-              <button
-                type="button"
-                className={`tab-btn ${editModalTab === 'exec' ? 'active' : ''}`}
-                onClick={() => setEditModalTab('exec')}
-              >
-                <Terminal size={14} /> Execução &amp; .projecthub/
-              </button>
-            </div>
+            {!editingProject.__isGroup && (
+              <div className="tabs-bar">
+                <button
+                  type="button"
+                  className={`tab-btn ${editModalTab === 'visual' ? 'active' : ''}`}
+                  onClick={() => setEditModalTab('visual')}
+                >
+                  <Palette size={14} /> Visual &amp; Card
+                </button>
+                <button
+                  type="button"
+                  className={`tab-btn ${editModalTab === 'exec' ? 'active' : ''}`}
+                  onClick={() => setEditModalTab('exec')}
+                >
+                  <Terminal size={14} /> Execução &amp; .projecthub/
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSaveIdentity}>
               {editModalTab === 'visual' && (
@@ -6398,15 +7173,17 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="form-group">
-                <label>Tags / Stack (separadas por vírgula)</label>
-                <input
-                  type="text"
-                  placeholder="React, Node.js, Faculdade"
-                  value={editingProject.tagsText}
-                  onChange={(e) => setEditingProject({ ...editingProject, tagsText: e.target.value })}
-                />
-              </div>
+              {!editingProject.__isGroup && (
+                <div className="form-group">
+                  <label>Tags / Stack (separadas por vírgula)</label>
+                  <input
+                    type="text"
+                    placeholder="React, Node.js, Faculdade"
+                    value={editingProject.tagsText}
+                    onChange={(e) => setEditingProject({ ...editingProject, tagsText: e.target.value })}
+                  />
+                </div>
+              )}
                 </>
               )}
 
@@ -6500,6 +7277,72 @@ export default function App() {
                 </button>
                 <button type="submit" className="btn-primary">
                   Salvar alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Mover projeto para pasta/grupo */}
+      {movingProject && (
+        <div className="modal-backdrop" onClick={() => setMovingProject(null)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Mover "{movingProject.project.displayName}"</h2>
+              <button className="icon-btn" onClick={() => setMovingProject(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleMoveProjectToGroup}>
+              <div className="form-group">
+                <label>Pasta / Grupo de destino</label>
+                <input
+                  type="text"
+                  autoFocus
+                  list="move-groups-datalist"
+                  placeholder="Digite um grupo novo/existente ou deixe vazio para mover à raiz"
+                  value={movingProject.targetGroup}
+                  onChange={(e) => setMovingProject({ ...movingProject, targetGroup: e.target.value })}
+                />
+                <datalist id="move-groups-datalist">
+                  {existingGroups.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+                {existingGroups.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className={`pill-btn ${!movingProject.targetGroup.trim() ? 'active' : ''}`}
+                      style={{ padding: '4px 9px', fontSize: 11.5 }}
+                      onClick={() => setMovingProject({ ...movingProject, targetGroup: '' })}
+                    >
+                      Raiz (sem grupo)
+                    </button>
+                    {existingGroups.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        className={`pill-btn ${movingProject.targetGroup === g ? 'active' : ''}`}
+                        style={{ padding: '4px 9px', fontSize: 11.5 }}
+                        onClick={() => setMovingProject({ ...movingProject, targetGroup: g })}
+                      >
+                        📁 {g}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
+                A pasta <code>{movingProject.project.folderName}</code> será movida fisicamente no disco preservando Git e configurações.
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn-secondary" onClick={() => setMovingProject(null)}>
+                  Cancelar
+                </button>
+                <button type="submit" className="btn-primary">
+                  Mover pasta
                 </button>
               </div>
             </form>
@@ -7812,7 +8655,9 @@ export default function App() {
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13.5, fontWeight: 600 }}>{p.displayName}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>{p.folderName}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                          {p.groupName ? `📁 ${p.groupName} / ${p.folderName}` : p.folderName}
+                        </div>
                       </div>
                     </div>
 

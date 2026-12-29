@@ -7,6 +7,51 @@ const execFileAsync = promisify(execFile);
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.vscode']);
 
+const PROJECT_MARKER_NAMES = new Set([
+  '.git',
+  'package.json',
+  'requirements.txt',
+  'pyproject.toml',
+  'go.mod',
+  'pom.xml',
+  'cargo.toml',
+  'composer.json',
+  'gemfile',
+  'makefile',
+  'cmakelists.txt',
+  '.projecthub',
+  'dockerfile',
+  'docker-compose.yml',
+  'docker-compose.yaml',
+  'compose.yml',
+  'compose.yaml',
+  'firebase.json',
+  'vite.config.js',
+  'vite.config.ts',
+  'next.config.js',
+  'next.config.mjs',
+  'tsconfig.json',
+  'angular.json',
+  'index.html',
+  'main.py',
+  'app.py',
+  'manage.py',
+  'index.js',
+  'server.js',
+]);
+
+function listVisibleSubdirs(entries) {
+  return entries.filter((e) => e.isDirectory() && !IGNORED_DIRS.has(e.name) && !e.name.startsWith('.'));
+}
+
+function hasProjectMarkers(entries) {
+  return entries.some((entry) => {
+    const lower = entry.name.toLowerCase();
+    if (PROJECT_MARKER_NAMES.has(lower)) return true;
+    return entry.isFile() && /\.(sln|csproj|xcodeproj|py|js|ts|jsx|tsx|go|rs|java|c|cpp|php|rb|html)$/i.test(lower);
+  });
+}
+
 const PALETTE = [
   '#6366f1', // Indigo
   '#ec4899', // Pink
@@ -277,15 +322,98 @@ function detectEnvHealth(projectPath, entries, isGit) {
   };
 }
 
+async function scanSingleProject({ fullPath, id, folderName, groupName = '', groupPath = '', preReadEntries = null, preStatMtime = null, metaMap = {} }) {
+  let entries = preReadEntries || [];
+  let mtimeMs = preStatMtime || 0;
+
+  if (!preReadEntries) {
+    try {
+      entries = fs.readdirSync(fullPath, { withFileTypes: true });
+      mtimeMs = fs.statSync(fullPath).mtimeMs;
+    } catch {
+      // Fallback if folder is unreadable
+    }
+  }
+
+  const [git, stackInfo] = await Promise.all([
+    detectGitInfo(fullPath),
+    Promise.resolve(detectStackAndScripts(fullPath, entries)),
+  ]);
+
+  const hasReadme = entries.some((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
+  const entryNamesLower = new Set(entries.map((e) => e.name.toLowerCase()));
+  const needsNpmInstall = entryNamesLower.has('package.json') && !entryNamesLower.has('node_modules');
+  const hasPythonManifest = entryNamesLower.has('requirements.txt') || entryNamesLower.has('pyproject.toml');
+  const hasVenv = entryNamesLower.has('.venv') || entryNamesLower.has('venv');
+  const needsPythonDeps = hasPythonManifest && !hasVenv;
+  const composeCandidates = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
+  const composeEntry = entries.find((e) => e.isFile() && composeCandidates.includes(e.name.toLowerCase()));
+  const hasCompose = Boolean(composeEntry);
+  const hasDockerfile = entryNamesLower.has('dockerfile');
+  const envHealth = detectEnvHealth(fullPath, entries, git.isGit);
+  const centralMeta = metaMap[id] || (!groupName && metaMap[folderName]) || {};
+  const localMeta = readLocalProjectMeta(fullPath);
+  const storageMode = centralMeta.storageMode || (localMeta ? 'local' : 'central');
+  const savedMeta = localMeta ? { ...centralMeta, ...localMeta } : centralMeta;
+  const gitIgnored = git.isGit ? isProjectHubGitIgnored(fullPath) : false;
+
+  return {
+    id,
+    folderName,
+    groupName,
+    groupPath,
+    relativePath: id,
+    path: fullPath,
+    storageMode,
+    hasLocalConfig: Boolean(localMeta),
+    gitIgnored,
+    displayName: savedMeta.displayName || folderName,
+    description: savedMeta.description || '',
+    color: savedMeta.color || hashColor(id),
+    icon: resolveProjectAsset(fullPath, savedMeta.icon) || '📁',
+    banner: resolveProjectAsset(fullPath, savedMeta.banner) || '',
+    tags: Array.isArray(savedMeta.tags) && savedMeta.tags.length > 0 ? savedMeta.tags : stackInfo.stack,
+    detectedStack: stackInfo.stack,
+    npmScripts: stackInfo.npmScripts,
+    pkgVersion: stackInfo.pkgVersion || '',
+    pinned: Boolean(savedMeta.pinned),
+    archived: Boolean(savedMeta.archived),
+    openCount: Number(savedMeta.openCount) || 0,
+    lastOpenedAt: Number(savedMeta.lastOpenedAt) || 0,
+    status: savedMeta.status || 'active',
+    runCommand: savedMeta.runCommand || '',
+    primaryEditor: savedMeta.primaryEditor || '',
+    secondaryEditor: savedMeta.secondaryEditor || '',
+    stackCommands: Array.isArray(savedMeta.stackCommands) ? savedMeta.stackCommands : [],
+    linkedProjectIds: Array.isArray(savedMeta.linkedProjectIds) ? savedMeta.linkedProjectIds : [],
+    tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
+    links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
+    notes: savedMeta.notes || '',
+    aiHandoff: savedMeta.aiHandoff && typeof savedMeta.aiHandoff === 'object' ? savedMeta.aiHandoff : null,
+    hasAiHandoffScript: fs.existsSync(path.join(fullPath, '.projecthub', 'handoff.cjs')),
+    mtimeMs,
+    fileCount: entries.length,
+    needsNpmInstall,
+    needsPythonDeps,
+    hasRequirementsTxt: entryNamesLower.has('requirements.txt'),
+    hasCompose,
+    composeFile: composeEntry ? composeEntry.name : '',
+    hasDockerfile,
+    envHealth,
+    git,
+    hasReadme,
+  };
+}
+
 async function scanProjects(rootDir, metaMap = {}) {
   if (!rootDir || !fs.existsSync(rootDir)) {
     return [];
   }
 
   const dirEntries = fs.readdirSync(rootDir, { withFileTypes: true });
-  const folders = dirEntries.filter((entry) => entry.isDirectory() && !IGNORED_DIRS.has(entry.name) && !entry.name.startsWith('.'));
+  const folders = listVisibleSubdirs(dirEntries);
 
-  const projects = await Promise.all(
+  const nestedResults = await Promise.all(
     folders.map(async (folder) => {
       const fullPath = path.join(rootDir, folder.name);
       let entries = [];
@@ -298,75 +426,54 @@ async function scanProjects(rootDir, metaMap = {}) {
         // Fallback if folder is unreadable
       }
 
-      const [git, stackInfo] = await Promise.all([
-        detectGitInfo(fullPath),
-        Promise.resolve(detectStackAndScripts(fullPath, entries)),
-      ]);
+      const subDirs = listVisibleSubdirs(entries);
+      const isMarkedGroup = entries.some((e) => e.name === '.projecthub-group');
+      let treatAsGroup = false;
 
-      const hasReadme = entries.some((e) => e.isFile() && /^readme(\.md|\.txt)?$/i.test(e.name));
-      const entryNamesLower = new Set(entries.map((e) => e.name.toLowerCase()));
-      const needsNpmInstall = entryNamesLower.has('package.json') && !entryNamesLower.has('node_modules');
-      const hasPythonManifest = entryNamesLower.has('requirements.txt') || entryNamesLower.has('pyproject.toml');
-      const hasVenv = entryNamesLower.has('.venv') || entryNamesLower.has('venv');
-      const needsPythonDeps = hasPythonManifest && !hasVenv;
-      const composeCandidates = ['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml'];
-      const composeEntry = entries.find((e) => e.isFile() && composeCandidates.includes(e.name.toLowerCase()));
-      const hasCompose = Boolean(composeEntry);
-      const hasDockerfile = entryNamesLower.has('dockerfile');
-      const envHealth = detectEnvHealth(fullPath, entries, git.isGit);
-      const centralMeta = metaMap[folder.name] || {};
-      const localMeta = readLocalProjectMeta(fullPath);
-      const storageMode = centralMeta.storageMode || (localMeta ? 'local' : 'central');
-      const savedMeta = localMeta ? { ...centralMeta, ...localMeta } : centralMeta;
-      const gitIgnored = git.isGit ? isProjectHubGitIgnored(fullPath) : false;
+      if (isMarkedGroup) {
+        treatAsGroup = true;
+      } else if (!hasProjectMarkers(entries) && subDirs.length > 0) {
+        treatAsGroup = subDirs.some((sub) => {
+          try {
+            const subEntries = fs.readdirSync(path.join(fullPath, sub.name), { withFileTypes: true });
+            return hasProjectMarkers(subEntries);
+          } catch {
+            return false;
+          }
+        });
+      }
 
-      return {
+      if (treatAsGroup) {
+        if (subDirs.length === 0) return [];
+        return Promise.all(
+          subDirs.map((sub) =>
+            scanSingleProject({
+              fullPath: path.join(fullPath, sub.name),
+              id: `${folder.name}/${sub.name}`,
+              folderName: sub.name,
+              groupName: folder.name,
+              groupPath: fullPath,
+              metaMap,
+            })
+          )
+        );
+      }
+
+      const single = await scanSingleProject({
+        fullPath,
         id: folder.name,
         folderName: folder.name,
-        path: fullPath,
-        storageMode,
-        hasLocalConfig: Boolean(localMeta),
-        gitIgnored,
-        displayName: savedMeta.displayName || folder.name,
-        description: savedMeta.description || '',
-        color: savedMeta.color || hashColor(folder.name),
-        icon: resolveProjectAsset(fullPath, savedMeta.icon) || '📁',
-        banner: resolveProjectAsset(fullPath, savedMeta.banner) || '',
-        tags: Array.isArray(savedMeta.tags) && savedMeta.tags.length > 0 ? savedMeta.tags : stackInfo.stack,
-        detectedStack: stackInfo.stack,
-        npmScripts: stackInfo.npmScripts,
-        pkgVersion: stackInfo.pkgVersion || '',
-        pinned: Boolean(savedMeta.pinned),
-        archived: Boolean(savedMeta.archived),
-        openCount: Number(savedMeta.openCount) || 0,
-        lastOpenedAt: Number(savedMeta.lastOpenedAt) || 0,
-        status: savedMeta.status || 'active',
-        runCommand: savedMeta.runCommand || '',
-        primaryEditor: savedMeta.primaryEditor || '',
-        secondaryEditor: savedMeta.secondaryEditor || '',
-        stackCommands: Array.isArray(savedMeta.stackCommands) ? savedMeta.stackCommands : [],
-        linkedProjectIds: Array.isArray(savedMeta.linkedProjectIds) ? savedMeta.linkedProjectIds : [],
-        tasks: Array.isArray(savedMeta.tasks) ? savedMeta.tasks : [],
-        links: Array.isArray(savedMeta.links) ? savedMeta.links : [],
-        notes: savedMeta.notes || '',
-        aiHandoff: savedMeta.aiHandoff && typeof savedMeta.aiHandoff === 'object' ? savedMeta.aiHandoff : null,
-        hasAiHandoffScript: fs.existsSync(path.join(fullPath, '.projecthub', 'handoff.cjs')),
-        mtimeMs,
-        fileCount: entries.length,
-        needsNpmInstall,
-        needsPythonDeps,
-        hasRequirementsTxt: entryNamesLower.has('requirements.txt'),
-        hasCompose,
-        composeFile: composeEntry ? composeEntry.name : '',
-        hasDockerfile,
-        envHealth,
-        git,
-        hasReadme,
-      };
+        groupName: '',
+        groupPath: '',
+        preReadEntries: entries,
+        preStatMtime: mtimeMs,
+        metaMap,
+      });
+      return [single];
     })
   );
 
-  return projects.sort((a, b) => {
+  return nestedResults.flat().sort((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return b.mtimeMs - a.mtimeMs;
   });

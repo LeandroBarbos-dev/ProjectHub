@@ -88,10 +88,15 @@ function dispatchDeepLink(rawUrl) {
   pendingDeepLink = parsed;
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!app.isPackaged) {
+  // Isolate Chromium cache/session in dev so `npm start` can run alongside the installed app
+  app.setPath('sessionData', path.join(app.getPath('userData'), 'dev-session'));
+}
+
+const gotSingleInstanceLock = app.isPackaged ? app.requestSingleInstanceLock() : true;
 if (!gotSingleInstanceLock) {
   app.quit();
-} else {
+} else if (app.isPackaged) {
   app.on('second-instance', (_event, argv) => {
     const deepArg = (argv || []).find(
       (a) => typeof a === 'string' && (a.toLowerCase().startsWith('projecthub://') || a.toLowerCase().startsWith('solario://'))
@@ -199,6 +204,27 @@ function stopRootWatchers() {
   rootWatchers = [];
 }
 
+function resolveProjectDir(rootDir, projectId) {
+  if (!rootDir || !projectId) return '';
+  const rootResolved = path.resolve(rootDir);
+  const parts = String(projectId)
+    .split(/[/\\]+/)
+    .filter((seg) => seg && seg !== '.' && seg !== '..');
+  if (parts.length === 0) return rootResolved;
+  const target = path.resolve(rootResolved, ...parts);
+  if (!target.startsWith(rootResolved + path.sep) && target !== rootResolved) {
+    return '';
+  }
+  return target;
+}
+
+function sanitizeFolderSegment(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/[<>:"/\\|?*]/g, '-')
+    .replace(/^\.+/, '');
+}
+
 function startRootWatcher(rootDir) {
   stopRootWatchers();
   if (!rootDir || !fs.existsSync(rootDir)) return;
@@ -210,18 +236,39 @@ function startRootWatcher(rootDir) {
     }, 450);
   };
 
+  const watchHubDir = (projectDir) => {
+    const hubDir = path.join(projectDir, '.projecthub');
+    if (fs.existsSync(hubDir)) {
+      try {
+        rootWatchers.push(fs.watch(hubDir, { recursive: false }, triggerRefresh));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   try {
     rootWatchers.push(fs.watch(rootDir, { recursive: false }, triggerRefresh));
     const entries = fs.readdirSync(rootDir, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      const hubDir = path.join(rootDir, entry.name, '.projecthub');
-      if (fs.existsSync(hubDir)) {
-        try {
-          rootWatchers.push(fs.watch(hubDir, { recursive: false }, triggerRefresh));
-        } catch {
-          // ignore
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const entryDir = path.join(rootDir, entry.name);
+      watchHubDir(entryDir);
+
+      // Watch immediate subfolders so adding/removing projects inside a group folder triggers refresh
+      try {
+        const subEntries = fs.readdirSync(entryDir, { withFileTypes: true });
+        const subDirs = subEntries.filter(
+          (sub) => sub.isDirectory() && !sub.name.startsWith('.') && sub.name !== 'node_modules' && sub.name !== '.venv' && sub.name !== 'venv'
+        );
+        if (!subEntries.some((e) => e.name === '.git' || e.name === 'package.json')) {
+          rootWatchers.push(fs.watch(entryDir, { recursive: false }, triggerRefresh));
+          for (const sub of subDirs) {
+            watchHubDir(path.join(entryDir, sub.name));
+          }
         }
+      } catch {
+        // ignore unreadable dir
       }
     }
   } catch {
@@ -560,9 +607,11 @@ function createWindow() {
 
   const isDev = process.argv.includes('--dev');
   if (isDev) {
-    win.loadURL('http://localhost:5173');
+    win.loadURL('http://localhost:5173').catch(() => {});
   } else {
-    startLocalStaticServer().then((baseUrl) => win.loadURL(baseUrl));
+    startLocalStaticServer().then((baseUrl) => {
+      if (!win.isDestroyed()) win.loadURL(baseUrl).catch(() => {});
+    });
   }
 
   const cleanUA = win.webContents
@@ -639,9 +688,11 @@ function createWidgetWindow() {
 
   const isDev = process.argv.includes('--dev');
   if (isDev) {
-    w.loadURL('http://localhost:5173/#widget');
+    w.loadURL('http://localhost:5173/#widget').catch(() => {});
   } else {
-    startLocalStaticServer().then((baseUrl) => w.loadURL(`${baseUrl}/#widget`));
+    startLocalStaticServer().then((baseUrl) => {
+      if (!w.isDestroyed()) w.loadURL(`${baseUrl}/#widget`).catch(() => {});
+    });
   }
 
   w.on('moved', () => {
@@ -796,10 +847,11 @@ function registerGlobalShortcuts() {
 }
 
 app.whenReady().then(() => {
-  if (process.defaultApp && process.argv.length >= 2) {
-    app.setAsDefaultProtocolClient('projecthub', process.execPath, [path.resolve(process.argv[1])]);
-    app.setAsDefaultProtocolClient('solario', process.execPath, [path.resolve(process.argv[1])]);
-  } else {
+  if (!gotSingleInstanceLock) {
+    app.quit();
+    return;
+  }
+  if (app.isPackaged) {
     app.setAsDefaultProtocolClient('projecthub');
     app.setAsDefaultProtocolClient('solario');
   }
@@ -1054,13 +1106,13 @@ app.whenReady().then(() => {
   ipcMain.handle('projects:saveMeta', (_event, projectId, meta) => {
     const settings = readJsonStore('settings.json', {});
     const rootDir = settings.rootDir || '';
-    const projectPath = path.join(rootDir, projectId);
+    const projectPath = resolveProjectDir(rootDir, projectId);
     const metaMap = readJsonStore('projects-meta.json', {});
     const centralCurrent = metaMap[projectId] || {};
 
-    const localJsonPath = path.join(projectPath, '.projecthub', 'project.json');
+    const localJsonPath = projectPath ? path.join(projectPath, '.projecthub', 'project.json') : '';
     let localCurrent = {};
-    if (fs.existsSync(localJsonPath)) {
+    if (localJsonPath && fs.existsSync(localJsonPath)) {
       try {
         localCurrent = JSON.parse(fs.readFileSync(localJsonPath, 'utf8'));
       } catch {
@@ -1071,11 +1123,11 @@ app.whenReady().then(() => {
     const effectiveMode =
       meta.storageMode ||
       centralCurrent.storageMode ||
-      (fs.existsSync(localJsonPath) ? 'local' : settings.defaultStorage || 'central');
+      (localJsonPath && fs.existsSync(localJsonPath) ? 'local' : settings.defaultStorage || 'central');
 
     const merged = { ...centralCurrent, ...localCurrent, ...meta, storageMode: effectiveMode };
 
-    if (effectiveMode === 'local' && fs.existsSync(projectPath)) {
+    if (effectiveMode === 'local' && projectPath && fs.existsSync(projectPath)) {
       writeLocalProjectHub(projectPath, merged);
       metaMap[projectId] = { ...centralCurrent, storageMode: 'local' };
       writeJsonStore('projects-meta.json', metaMap);
@@ -1091,8 +1143,8 @@ app.whenReady().then(() => {
     try {
       const settings = readJsonStore('settings.json', {});
       const rootDir = settings.rootDir || '';
-      const projectPath = path.join(rootDir, projectId);
-      if (!rootDir || !fs.existsSync(projectPath)) {
+      const projectPath = resolveProjectDir(rootDir, projectId);
+      if (!rootDir || !projectPath || !fs.existsSync(projectPath)) {
         return { ok: false, error: 'Pasta do projeto não encontrada.' };
       }
       const metaMap = readJsonStore('projects-meta.json', {});
@@ -1152,8 +1204,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('settings:export', async () => {
     const result = await dialog.showSaveDialog({
-      title: 'Exportar configurações do Project Hub',
-      defaultPath: 'project-hub-backup.json',
+      title: 'Exportar configurações do Solario',
+      defaultPath: 'solario-backup.json',
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return { ok: false };
@@ -1171,7 +1223,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('settings:import', async () => {
     const result = await dialog.showOpenDialog({
-      title: 'Importar backup do Project Hub',
+      title: 'Importar backup do Solario',
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
@@ -1285,6 +1337,8 @@ app.whenReady().then(() => {
       if (p.git?.isGit && p.git.remoteUrl) {
         gitItems.push({
           folderName: p.folderName,
+          relativePath: p.relativePath || p.folderName,
+          groupName: p.groupName || '',
           remoteUrl: p.git.remoteUrl.endsWith('.git') ? p.git.remoteUrl : `${p.git.remoteUrl}.git`,
           branch: p.git.branch || 'main',
           meta: {
@@ -1303,8 +1357,18 @@ app.whenReady().then(() => {
           },
         });
       } else {
-        nonGitFolders.push(p.folderName);
+        nonGitFolders.push(p.relativePath || p.folderName);
       }
+    }
+
+    const sanitizedGroupMeta = {};
+    for (const [gName, gVal] of Object.entries(settings.groupMeta || {})) {
+      if (!gVal || typeof gVal !== 'object') continue;
+      sanitizedGroupMeta[gName] = {
+        ...gVal,
+        icon: gVal.icon?.startsWith('hub://') ? '📁' : gVal.icon || '📁',
+        banner: gVal.banner?.startsWith('hub://') ? '' : gVal.banner || '',
+      };
     }
 
     const payload = {
@@ -1313,6 +1377,7 @@ app.whenReady().then(() => {
       workspaceName: path.basename(rootDir),
       gitProjects: gitItems,
       nonGitFolders,
+      groupMeta: sanitizedGroupMeta,
     };
 
     const headers = {
@@ -1398,8 +1463,9 @@ app.whenReady().then(() => {
       const missing = [];
       const existing = [];
       for (const item of manifest.gitProjects || []) {
-        const target = path.join(rootDir, item.folderName);
-        if (fs.existsSync(target)) existing.push(item);
+        const relPath = item.relativePath || item.folderName;
+        const target = resolveProjectDir(rootDir, relPath);
+        if (target && fs.existsSync(target)) existing.push(item);
         else missing.push(item);
       }
       return {
@@ -1409,13 +1475,14 @@ app.whenReady().then(() => {
         missing,
         existing,
         nonGitFolders: manifest.nonGitFolders || [],
+        groupMeta: manifest.groupMeta || {},
       };
     } catch (err) {
       return { ok: false, error: err.message };
     }
   });
 
-  ipcMain.handle('workspace:syncRestore', async (_event, { missing = [], existing = [], pullExisting = true }) => {
+  ipcMain.handle('workspace:syncRestore', async (_event, { missing = [], existing = [], groupMeta = null, pullExisting = true }) => {
     const settings = readJsonStore('settings.json', {});
     const rootDir = settings.rootDir || '';
     if (!rootDir) return { ok: false, error: 'Workspace não configurado.' };
@@ -1426,10 +1493,18 @@ app.whenReady().then(() => {
     let failed = 0;
 
     for (const item of missing) {
-      const res = await runGitCommand(rootDir, ['clone', item.remoteUrl, item.folderName]);
+      const relPath = item.relativePath || item.folderName;
+      const target = resolveProjectDir(rootDir, relPath);
+      if (!target) {
+        failed += 1;
+        continue;
+      }
+      const parentDir = path.dirname(target);
+      fs.mkdirSync(parentDir, { recursive: true });
+      const res = await runGitCommand(parentDir, ['clone', item.remoteUrl, path.basename(target)]);
       if (res.ok) {
         cloned += 1;
-        if (item.meta) metaMap[item.folderName] = { ...(metaMap[item.folderName] || {}), ...item.meta };
+        if (item.meta) metaMap[relPath] = { ...(metaMap[relPath] || {}), ...item.meta };
       } else {
         failed += 1;
       }
@@ -1437,14 +1512,23 @@ app.whenReady().then(() => {
 
     if (pullExisting) {
       for (const item of existing) {
-        const target = path.join(rootDir, item.folderName);
+        const relPath = item.relativePath || item.folderName;
+        const target = resolveProjectDir(rootDir, relPath);
+        if (!target) continue;
         const res = await runGitCommand(target, ['pull']);
         if (res.ok) pulled += 1;
-        if (item.meta) metaMap[item.folderName] = { ...(metaMap[item.folderName] || {}), ...item.meta };
+        if (item.meta) metaMap[relPath] = { ...(metaMap[relPath] || {}), ...item.meta };
       }
     }
 
     writeJsonStore('projects-meta.json', metaMap);
+    if (groupMeta && typeof groupMeta === 'object' && Object.keys(groupMeta).length > 0) {
+      const curSettings = readJsonStore('settings.json', {});
+      writeJsonStore('settings.json', {
+        ...curSettings,
+        groupMeta: { ...(curSettings.groupMeta || {}), ...groupMeta },
+      });
+    }
     return { ok: true, cloned, pulled, failed };
   });
 
@@ -1650,19 +1734,19 @@ app.whenReady().then(() => {
   ipcMain.handle('app:createDesktopShortcut', async () => {
     try {
       const desktopDir = app.getPath('desktop');
-      const lnkPath = path.join(desktopDir, 'Project Hub.lnk');
+      const lnkPath = path.join(desktopDir, 'Solario - Project Hub.lnk');
       const icoPath = getAppIconPath(true);
       const iconClause = icoPath ? `$s.IconLocation = '${icoPath.replace(/'/g, "''")}';` : '';
       let psCmd = '';
       if (app.isPackaged) {
         const exePath = process.execPath;
-        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = '${exePath.replace(/'/g, "''")}'; $s.WorkingDirectory = '${path.dirname(exePath).replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Project Hub'; $s.Save()`;
+        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = '${exePath.replace(/'/g, "''")}'; $s.WorkingDirectory = '${path.dirname(exePath).replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Solario - Project Hub'; $s.Save()`;
       } else {
         const projectDir = path.join(__dirname, '..');
         const vbsPath = path.join(projectDir, 'launch-silent.vbs');
         const vbsContent = `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.CurrentDirectory = "${projectDir.replace(/\\/g, '\\\\')}"\r\nWshShell.Run "cmd /c npx electron .", 0, False\r\n`;
         fs.writeFileSync(vbsPath, vbsContent, 'utf8');
-        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsPath}"'; $s.WorkingDirectory = '${projectDir.replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Project Hub'; $s.Save()`;
+        psCmd = `$s = (New-Object -COM WScript.Shell).CreateShortcut('${lnkPath.replace(/'/g, "''")}'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '"${vbsPath}"'; $s.WorkingDirectory = '${projectDir.replace(/'/g, "''")}'; ${iconClause} $s.Description = 'Solario - Project Hub'; $s.Save()`;
       }
       await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { windowsHide: true });
       return { ok: true, path: lnkPath };
@@ -1684,7 +1768,9 @@ app.whenReady().then(() => {
     if (storageMode === 'local') {
       const settings = readJsonStore('settings.json', {});
       const rootDir = settings.rootDir || '';
-      const assetsDir = path.join(rootDir, projectId, '.projecthub', 'assets');
+      const projectDir = resolveProjectDir(rootDir, projectId);
+      if (!projectDir) return null;
+      const assetsDir = path.join(projectDir, '.projecthub', 'assets');
       fs.mkdirSync(assetsDir, { recursive: true });
       const fileName = `banner-${Date.now()}${ext}`;
       fs.copyFileSync(src, path.join(assetsDir, fileName));
@@ -1713,7 +1799,9 @@ app.whenReady().then(() => {
     if (storageMode === 'local') {
       const settings = readJsonStore('settings.json', {});
       const rootDir = settings.rootDir || '';
-      const assetsDir = path.join(rootDir, projectId, '.projecthub', 'assets');
+      const projectDir = resolveProjectDir(rootDir, projectId);
+      if (!projectDir) return null;
+      const assetsDir = path.join(projectDir, '.projecthub', 'assets');
       fs.mkdirSync(assetsDir, { recursive: true });
       const fileName = `icon-${Date.now()}${ext}`;
       fs.copyFileSync(src, path.join(assetsDir, fileName));
@@ -2184,22 +2272,28 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('projects:clone', async (_event, { repoUrl, folderName, openWith }) => {
+  ipcMain.handle('projects:clone', async (_event, { repoUrl, folderName, groupName, openWith }) => {
     const url = (repoUrl || '').trim();
     if (!url) return { ok: false, error: 'URL do repositório vazia.' };
 
     const settings = readJsonStore('settings.json', {});
     const rootDir = settings.rootDir || '';
-    const derivedName = (folderName || url.split('/').pop()?.replace(/\.git$/i, '') || 'projeto-clonado')
-      .trim()
-      .replace(/[<>:"/\\|?*]/g, '-');
-    const targetDir = path.join(rootDir, derivedName);
+    const derivedName = sanitizeFolderSegment(
+      folderName || url.split('/').pop()?.replace(/\.git$/i, '') || 'projeto-clonado'
+    );
+    const cleanGroup = sanitizeFolderSegment(groupName);
+    const parentDir = cleanGroup ? path.join(rootDir, cleanGroup) : rootDir;
+    const targetDir = path.join(parentDir, derivedName);
 
     if (fs.existsSync(targetDir)) {
-      return { ok: false, error: `A pasta "${derivedName}" já existe.` };
+      return { ok: false, error: `A pasta "${cleanGroup ? `${cleanGroup}/${derivedName}` : derivedName}" já existe.` };
     }
 
-    const cloneRes = await runGitCommand(rootDir, ['clone', url, derivedName]);
+    if (cleanGroup) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    const cloneRes = await runGitCommand(parentDir, ['clone', url, derivedName]);
     if (!cloneRes.ok) {
       return { ok: false, error: cloneRes.output };
     }
@@ -2208,19 +2302,29 @@ app.whenReady().then(() => {
       openWithEditor(targetDir, openWith, settings.customEditors || []);
     }
 
-    return { ok: true, name: derivedName, path: targetDir };
+    return { ok: true, name: derivedName, groupName: cleanGroup, path: targetDir };
   });
 
-  ipcMain.handle('projects:create', async (_event, { name, template, initGit, createReadme, openWith }) => {
-    const cleanName = (name || '').trim().replace(/[<>:"/\\|?*]/g, '-');
+  ipcMain.handle('projects:create', async (_event, { name, groupName, template, initGit, createReadme, openWith }) => {
+    const cleanName = sanitizeFolderSegment(name);
     if (!cleanName) return { ok: false, error: 'Nome inválido.' };
 
     const settings = readJsonStore('settings.json', {});
     const rootDir = settings.rootDir || '';
-    const targetDir = path.join(rootDir, cleanName);
+    const cleanGroup = sanitizeFolderSegment(groupName);
+    const parentDir = cleanGroup ? path.join(rootDir, cleanGroup) : rootDir;
+    const targetDir = path.join(parentDir, cleanName);
 
     if (fs.existsSync(targetDir)) {
       return { ok: false, error: 'Já existe uma pasta com esse nome.' };
+    }
+
+    if (cleanGroup) {
+      fs.mkdirSync(parentDir, { recursive: true });
+      const groupMarker = path.join(parentDir, '.projecthub-group');
+      if (!fs.existsSync(groupMarker)) {
+        fs.writeFileSync(groupMarker, '', 'utf8');
+      }
     }
 
     fs.mkdirSync(targetDir, { recursive: true });
@@ -2228,7 +2332,7 @@ app.whenReady().then(() => {
     if (createReadme) {
       fs.writeFileSync(
         path.join(targetDir, 'README.md'),
-        `# ${cleanName}\n\nProjeto criado via Project Hub.\n`,
+        `# ${cleanName}\n\nProjeto criado via Solario - Project Hub.\n`,
         'utf8'
       );
     }
@@ -2313,7 +2417,86 @@ app.whenReady().then(() => {
       openWithEditor(targetDir, openWith, settings.customEditors || []);
     }
 
-    return { ok: true, path: targetDir, name: cleanName };
+    return { ok: true, path: targetDir, name: cleanName, groupName: cleanGroup };
+  });
+
+  ipcMain.handle('projects:moveToGroup', (_event, { projectId, targetGroup }) => {
+    try {
+      const settings = readJsonStore('settings.json', {});
+      const rootDir = settings.rootDir || '';
+      if (!rootDir || !projectId) return { ok: false, error: 'Projeto ou workspace inválido.' };
+
+      for (const procId of runningProcesses.keys()) {
+        if (procId === projectId || procId.startsWith(`${projectId}::`)) {
+          return { ok: false, error: 'Pare os processos em execução deste projeto antes de mover a pasta.' };
+        }
+      }
+
+      const srcDir = resolveProjectDir(rootDir, projectId);
+      if (!srcDir || !fs.existsSync(srcDir)) {
+        return { ok: false, error: 'Pasta do projeto não encontrada.' };
+      }
+
+      const folderName = path.basename(srcDir);
+      const cleanGroup = sanitizeFolderSegment(targetGroup);
+      const destParent = cleanGroup ? path.join(rootDir, cleanGroup) : rootDir;
+      const destDir = path.join(destParent, folderName);
+
+      if (path.resolve(srcDir) === path.resolve(destDir)) {
+        return { ok: true, unchanged: true, newId: projectId, newPath: srcDir, groupName: cleanGroup };
+      }
+      if (fs.existsSync(destDir)) {
+        return { ok: false, error: `Já existe uma pasta "${folderName}" no destino.` };
+      }
+
+      if (cleanGroup) {
+        fs.mkdirSync(destParent, { recursive: true });
+        const groupMarker = path.join(destParent, '.projecthub-group');
+        if (!fs.existsSync(groupMarker)) {
+          fs.writeFileSync(groupMarker, '', 'utf8');
+        }
+      }
+
+      fs.renameSync(srcDir, destDir);
+      const newId = cleanGroup ? `${cleanGroup}/${folderName}` : folderName;
+
+      // Migrate central metadata key cleanly
+      const metaMap = readJsonStore('projects-meta.json', {});
+      if (metaMap[projectId]) {
+        metaMap[newId] = metaMap[projectId];
+        delete metaMap[projectId];
+        writeJsonStore('projects-meta.json', metaMap);
+      }
+
+      // Migrate routine step references if any
+      if (Array.isArray(settings.routines) && settings.routines.length > 0) {
+        let changed = false;
+        const nextRoutines = settings.routines.map((r) => ({
+          ...r,
+          steps: (r.steps || []).map((s) => {
+            if (s.projectId === projectId) {
+              changed = true;
+              return { ...s, projectId: newId };
+            }
+            return s;
+          }),
+        }));
+        if (changed) {
+          writeJsonStore('settings.json', { ...settings, routines: nextRoutines });
+        }
+      }
+
+      startRootWatcher(rootDir);
+      return { ok: true, newId, newPath: destDir, groupName: cleanGroup };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err.code === 'EPERM' || err.code === 'EBUSY'
+            ? 'A pasta está em uso por algum editor ou terminal. Feche o editor/terminal e tente novamente.'
+            : err.message,
+      };
+    }
   });
 
   ipcMain.handle('editors:detect', (_event, forceRefresh = false) => {
@@ -2363,16 +2546,19 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('actions:openTerminal', (_event, projectPath, shellType) => {
+    const targetDir = projectPath && fs.existsSync(projectPath) ? projectPath : app.getPath('home');
     const settings = readJsonStore('settings.json', {});
     const chosen = shellType || settings.terminal || 'cmd';
     if (chosen === 'wt') {
-      spawnDetached('wt.exe', ['-d', projectPath], { windowsHide: false });
+      spawnDetached('wt.exe', ['-d', targetDir], { cwd: targetDir, windowsHide: false });
     } else if (chosen === 'powershell') {
-      spawnDetached('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit', '-Command', `Set-Location -LiteralPath '${projectPath.replace(/'/g, "''")}'`], {
+      spawnDetached('cmd.exe', ['/c', 'start', '/D', targetDir, 'powershell.exe', '-NoExit'], {
+        cwd: targetDir,
         windowsHide: true,
       });
     } else {
-      spawnDetached('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', `cd /d "${projectPath}"`], {
+      spawnDetached('cmd.exe', ['/c', 'start', '/D', targetDir, 'cmd.exe', '/k'], {
+        cwd: targetDir,
         windowsHide: true,
       });
     }
@@ -2392,7 +2578,9 @@ app.whenReady().then(() => {
 
   ipcMain.handle('actions:runCommand', (_event, projectPath, command) => {
     if (!command || !command.trim()) return { ok: false, error: 'Comando vazio' };
-    spawnDetached('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', `cd /d "${projectPath}" && ${command}`], {
+    const targetDir = projectPath && fs.existsSync(projectPath) ? projectPath : app.getPath('home');
+    spawnDetached('cmd.exe', ['/c', 'start', '/D', targetDir, 'cmd.exe', '/k', command], {
+      cwd: targetDir,
       windowsHide: true,
     });
     return { ok: true };
